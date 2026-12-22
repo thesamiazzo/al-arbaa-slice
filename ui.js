@@ -20,7 +20,9 @@ export function createUI(root, opts = {}) {
   hud.appendChild(plate);
 
   // fps
+  const DEBUG_HUD = new URLSearchParams(location.search).has('debug');
   const fpsBox = el('div', 'fps', '— FPS');
+  if (!DEBUG_HUD) fpsBox.style.display = 'none';
   hud.appendChild(fpsBox);
 
   // monster bar
@@ -123,7 +125,7 @@ export function createUI(root, opts = {}) {
       mbar.style.transform = `translate(-50%,-100%) translate(${x}px, ${y}px)`;
       mbar.style.display = visible ? 'block' : 'none';
     },
-    setFps(v) { fpsBox.textContent = `${v} FPS`; fpsBox.classList.toggle('bad', v < 30); },
+    setFps(v) { if (!DEBUG_HUD) return; fpsBox.textContent = `${v} FPS`; fpsBox.classList.toggle('bad', v < 30); },
     onMute(fn) { mute.addEventListener('click', () => { fn(); mute.textContent = mute.textContent === '🔊' ? '🔇' : '🔊'; }); },
     damage(x, y, text, kind) {
       const d = el('div', 'dmg ' + (kind || ''), text);

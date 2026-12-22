@@ -108,7 +108,7 @@ export function buildDungeon(scene, renderer) {
 
   // ---- pillars
   const pillarMat = new THREE.MeshStandardMaterial({ map: stoneTexture(128, '#3f444b'), color: 0x6a7480, roughness: 0.95, metalness: 0.03 });
-  const pillarPos = [[-5.5, -5.5], [5.5, -5.5]];
+  const pillarPos = [[-6.0, -6.0], [6.0, -6.0]];
   for (const [x, z] of pillarPos) {
     const p = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.68, 4.6, 8), pillarMat);
     p.position.set(x, 2.3, z);
@@ -124,8 +124,8 @@ export function buildDungeon(scene, renderer) {
   const braziers = [];
   const glowTex = glowTexture();
   const bowlMat = new THREE.MeshStandardMaterial({ color: 0x6b5a44, roughness: 0.55, metalness: 0.45 });
-  for (const [x, z] of [[-2.3, -1.0], [2.3, -1.0], [-2.3, 2.0], [2.3, 2.0]]) {
-    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.3, 0.42, 12), bowlMat);
+  for (const [x, z] of [[-4.7, -4.5], [4.7, -4.5], [-4.7, 4.5], [4.7, 4.5]]) {
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.26, 0.34, 14), bowlMat);
     bowl.position.set(x, 1.15, z);
     bowl.castShadow = true;
     group.add(bowl);
@@ -134,17 +134,16 @@ export function buildDungeon(scene, renderer) {
     stem.castShadow = true;
     group.add(stem);
     const flame = new THREE.Mesh(
-      new THREE.SphereGeometry(0.22, 10, 8),
-      new THREE.MeshBasicMaterial({ color: 0xff8a1e, transparent: true, opacity: 0.95 })
+      new THREE.ConeGeometry(0.2, 0.62, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffb04a, transparent: true, opacity: 0.95 })
     );
     flame.position.set(x, 1.62, z);
-    flame.scale.y = 1.6;
     group.add(flame);
     const glow = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.85,
     }));
     glow.position.set(x, 1.7, z);
-    glow.scale.setScalar(2.6);
+    glow.scale.setScalar(2.2);
     group.add(glow);
     const light = new THREE.PointLight(0xffa24a, 26, 24, 2);
     light.position.set(x, 2.2, z);
