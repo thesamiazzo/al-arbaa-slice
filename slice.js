@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { clone as skClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { buildDungeon } from './dungeon.js';
 import { Sound } from './audio.js';
+import { Cinema } from './cinema.js';
 import { createUI } from './ui.js';
 import { loadGLB, buildClips, makeSpear, makeHelmet, makeSword } from './characters.js';
 import { KNIGHT_B64, BRUTE_B64 } from './assets.js';
@@ -300,6 +301,8 @@ async function load() {
   window.__ready = true;
   window.__hero = hero;
   window.__enemies = enemies;
+  // opening film: it drives the camera and holds the enemies until it ends
+  Cinema.attach({ camera, hero, enemies, sound, onFinish: begin });
   if (new URLSearchParams(location.search).has('auto')) begin();
 }
 
@@ -479,7 +482,9 @@ function tick() {
   }
 
   // ---------------- isometric camera
-  if (hero) {
+  if (Cinema.camera(dt)) {
+    // the opening film owns the camera
+  } else if (hero) {
     camDistNow = damp(camDistNow, camDist, 4, dt);
     const h = Math.sin(CAM_PITCH) * camDistNow;
     const r = Math.cos(CAM_PITCH) * camDistNow;
