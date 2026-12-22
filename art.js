@@ -1,0 +1,718 @@
+/* Al-Arbaa — character art module.
+ * Dresses the rigged hero and the enemy clones with real materials and
+ * silhouette props, without touching gameplay code. Everything here is
+ * generated in code: no third-party mesh or texture is added by this file.
+ *
+ * Public API: window.__art.apply(classKey), window.__art.classes, window.__art.enemies
+ */
+(function () {
+  'use strict';
+  if (window.__art) return;
+
+  // ---------------------------------------------------------------- palette
+  // One row per roster class. metal = plate, metalDark = recessed plate,
+  // cloth = gambeson/tabard, clothDark = trousers, leather = straps/boots,
+  // trim = bright edge metal, gem = single saturated accent, cape/plume = cloth.
+  var CLASSES = {
+    gold: { ar: 'الفارس الذهبي', metal: 0xe8c25a, metalDark: 0xa8812c, cloth: 0x2f3272, clothDark: 0x1b1d47,
+      leather: 0x4b3520, trim: 0xf7e9bd, gem: 0x6ae8f2, cape: 0x93a67f, plume: 0xf6f2e6,
+      weapon: 'swordshield', silhouette: 'plume+cape+kiteshield' },
+    blue: { ar: 'الفارس الأزرق', metal: 0xc6d5e6, metalDark: 0x7d92ad, cloth: 0x1e4177, clothDark: 0x122a4d,
+      leather: 0x333b48, trim: 0xeef5ff, gem: 0x54a9ff, cape: 0x1b2e52, plume: 0xa9d8ff,
+      weapon: 'greatsword', silhouette: 'horned great-helm+longblade' },
+    guardian: { ar: 'الحامي', metal: 0xa4aba3, metalDark: 0x5c615c, cloth: 0x2f5f3d, clothDark: 0x1d3b27,
+      leather: 0x4a3b26, trim: 0xdec67c, gem: 0x8dffb2, cape: 0x3a5b44, plume: 0x000000,
+      weapon: 'towershield', silhouette: 'tower shield+warhammer' },
+    ranger: { ar: 'الرامي', metal: 0x9c7b3f, metalDark: 0x6b5327, cloth: 0x5e6b33, clothDark: 0x3f4822,
+      leather: 0x53381f, trim: 0xe6d6ab, gem: 0x63e0c8, cape: 0x6e7b3f, plume: 0x000000,
+      weapon: 'bow', headgear: 'hood', silhouette: 'longbow+quiver+hood' },
+    healer: { ar: 'المعالج', metal: 0xdcd5c1, metalDark: 0xa89f88, cloth: 0xf2ede1, clothDark: 0xd6cebb,
+      leather: 0x7a6549, trim: 0xecd28d, gem: 0x82f4e6, cape: 0xbfd8cf, plume: 0x000000,
+      weapon: 'staff', headgear: 'hood', silhouette: 'glowing staff+halo' },
+    spear: { ar: 'فارس الرمح', metal: 0xb28c5c, metalDark: 0x6e4e2c, cloth: 0x7c202b, clothDark: 0x4e1219,
+      leather: 0x4a3320, trim: 0xe9c97e, gem: 0xff9a5a, cape: 0x8e2530, plume: 0xe0b14a,
+      weapon: 'spear', silhouette: 'tall spear+round shield+crest' },
+    swordmaster: { ar: 'سيد السيف', metal: 0x939cab, metalDark: 0x4c5462, cloth: 0x2b2334, clothDark: 0x171220,
+      leather: 0x2e2531, trim: 0xcdd3de, gem: 0xb47bff, cape: 0x3a2c4a, plume: 0x000000,
+      weapon: 'dualswords', headgear: 'hood', silhouette: 'twin blades+scarf' }
+  };
+
+  // ------------------------------------------------------------ constructors
+  var K = {};
+  var scene = null, hero = null;
+
+  function collect() {
+    var g = null, m = null, light = null;
+    scene.traverse(function (o) {
+      if (o.geometry) {
+        K[o.geometry.type] = o.geometry.constructor;
+        if (!g && o.geometry.attributes && o.geometry.attributes.position) g = o.geometry;
+      }
+      if (o.isMesh && !m) m = o;
+      if (o.isLight && !light) light = o;
+      if (o.isBone && !K.Bone) K.Bone = o.constructor;
+    });
+    K.F32 = g.attributes.position.constructor;
+    K.Geo = g.constructor;
+    K.Mesh = m.constructor;
+    K.Mat = m.material.constructor;
+    K.Group = hero.root.constructor;
+    K.V3 = hero.root.position.constructor;
+    K.M4 = hero.root.matrixWorld.constructor;
+    K.Q = hero.root.quaternion.constructor;
+    K.E = hero.root.rotation.constructor;
+    K.Color = m.material.color.constructor;
+    K.Light = light ? light.constructor : null;
+    K.UV = g.attributes.uv ? g.attributes.uv.constructor : null;
+  }
+
+  // ------------------------------------------------------------- primitives
+  function geo(positions, normals, uvs, indices) {
+    var g = new K.Geo();
+    g.setAttribute('position', new K.F32(new Float32Array(positions), 3));
+    g.setAttribute('normal', new K.F32(new Float32Array(normals), 3));
+    g.setAttribute('uv', new K.F32(new Float32Array(uvs), 2));
+    g.setIndex(indices);
+    return g;
+  }
+
+  // Flat prism from a 2D outline in XY, extruded along Z. Good for shields,
+  // blades, crests and armour plates. Outline must be star-shaped (fan works).
+  function prism(pts, depth, zOff) {
+    var z0 = -depth / 2 + (zOff || 0), z1 = depth / 2 + (zOff || 0);
+    var cx = 0, cy = 0, i;
+    for (i = 0; i < pts.length; i++) { cx += pts[i][0]; cy += pts[i][1]; }
+    cx /= pts.length; cy /= pts.length;
+    var P = [], N = [], U = [], I = [];
+    function tri(a, b, c, n) {
+      var base = P.length / 3;
+      [a, b, c].forEach(function (v) {
+        P.push(v[0], v[1], v[2]); N.push(n[0], n[1], n[2]); U.push(v[0] * 2 + 0.5, v[1] * 2 + 0.5);
+      });
+      I.push(base, base + 1, base + 2);
+    }
+    for (i = 0; i < pts.length; i++) {
+      var a = pts[i], b = pts[(i + 1) % pts.length];
+      tri([cx, cy, z1], [a[0], a[1], z1], [b[0], b[1], z1], [0, 0, 1]);
+      tri([cx, cy, z0], [b[0], b[1], z0], [a[0], a[1], z0], [0, 0, -1]);
+    }
+    for (i = 0; i < pts.length; i++) {
+      var p = pts[i], q = pts[(i + 1) % pts.length];
+      var dx = q[0] - p[0], dy = q[1] - p[1], L = Math.hypot(dx, dy) || 1;
+      var nx = dy / L, ny = -dx / L;
+      var base = P.length / 3;
+      [[p[0], p[1], z1], [q[0], q[1], z1], [q[0], q[1], z0], [p[0], p[1], z0]].forEach(function (v) {
+        P.push(v[0], v[1], v[2]); N.push(nx, ny, 0); U.push(v[0] * 2 + 0.5, v[2] * 2 + 0.5);
+      });
+      I.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+    return geo(P, N, U, I);
+  }
+
+  // Like prism, but the front face is domed forward: gives shields and blades a
+  // real cross-section instead of reading as a flat card.
+  function dome(pts, depth, bulge) {
+    var z0 = -depth / 2, z1 = depth / 2 + bulge;
+    var cx = 0, cy = 0, i;
+    for (i = 0; i < pts.length; i++) { cx += pts[i][0]; cy += pts[i][1]; }
+    cx /= pts.length; cy /= pts.length;
+    var P = [], N = [], U = [], I = [];
+    function tri(a, b, c, n) {
+      var base = P.length / 3;
+      [a, b, c].forEach(function (v) { P.push(v[0], v[1], v[2]); N.push(n[0], n[1], n[2]); U.push(v[0] * 2 + 0.5, v[1] * 2 + 0.5); });
+      I.push(base, base + 1, base + 2);
+    }
+    for (i = 0; i < pts.length; i++) {
+      var a = pts[i], b = pts[(i + 1) % pts.length];
+      tri([cx, cy, z1], [a[0], a[1], z1 - bulge], [b[0], b[1], z1 - bulge], [0, 0, 1]);
+      tri([cx, cy, z0], [b[0], b[1], z0], [a[0], a[1], z0], [0, 0, -1]);
+    }
+    for (i = 0; i < pts.length; i++) {
+      var p = pts[i], q = pts[(i + 1) % pts.length];
+      var dx = q[0] - p[0], dy = q[1] - p[1], L = Math.hypot(dx, dy) || 1;
+      var nx = dy / L, ny = -dx / L, base = P.length / 3;
+      [[p[0], p[1], z1 - bulge], [q[0], q[1], z1 - bulge], [q[0], q[1], z0], [p[0], p[1], z0]].forEach(function (v) {
+        P.push(v[0], v[1], v[2]); N.push(nx, ny, 0); U.push(v[0] * 2 + 0.5, v[2] * 2 + 0.5);
+      });
+      I.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+    var g = geo(P, N, U, I);
+    g.computeVertexNormals();
+    return g;
+  }
+
+  // Hanging cloth: rows of quads, width tapering, with a forward bend and a
+  // ragged hem so capes and tabards do not read as cardboard.
+  function cloth(w0, w1, h, rows, bend, hem) {
+    var P = [], N = [], U = [], I = [];
+    var cols = 6;
+    for (var r = 0; r <= rows; r++) {
+      var t = r / rows, w = w0 + (w1 - w0) * t, y = -h * t, z = bend * t * t;
+      for (var c = 0; c <= cols; c++) {
+        var u = c / cols, x = (u - 0.5) * w;
+        var ragged = (r === rows && hem) ? (Math.sin(u * Math.PI * 5) * hem) : 0;
+        // wrap the sheet around the body and let the sides curl forward
+        var curl = -Math.pow(Math.abs(u - 0.5) * 2, 2) * 0.09;
+        P.push(x, y - ragged, z + curl + Math.sin(u * Math.PI * 2) * 0.012);
+        N.push(0, 0, 1); U.push(u, 1 - t);
+      }
+    }
+    var stride = cols + 1;
+    for (var rr = 0; rr < rows; rr++) {
+      for (var cc = 0; cc < cols; cc++) {
+        var a = rr * stride + cc, b = a + 1, d = a + stride, e = d + 1;
+        I.push(a, d, b, b, d, e);
+      }
+    }
+    var g = geo(P, N, U, I);
+    g.computeVertexNormals();
+    return g;
+  }
+
+  function box(w, h, d) { return new K.BoxGeometry(w, h, d); }
+  function cyl(rt, rb, h, s) { return new K.CylinderGeometry(rt, rb, h, s || 10); }
+  function cone(r, h, s) { return new K.ConeGeometry(r, h, s || 10); }
+  function sph(r, s) { return new K.SphereGeometry(r, s || 12, (s || 12) - 2); }
+  function torus(r, t, arc) { return new K.TorusGeometry(r, t, 6, 16, arc || Math.PI * 2); }
+
+  // --------------------------------------------------------------- materials
+  var MATS = {};
+  function mat(def, role) {
+    var key = role;
+    if (MATS[key]) return MATS[key];
+    var m = new K.Mat({ color: 0xffffff });
+    m.map = null;
+    if (role === 'metal') { m.color.setHex(def.metal); m.metalness = 1; m.roughness = 0.24; m.envMapIntensity = 1.5; }
+    else if (role === 'metalDark') { m.color.setHex(def.metalDark); m.metalness = 1; m.roughness = 0.34; m.envMapIntensity = 1.2; }
+    else if (role === 'trim') { m.color.setHex(def.trim); m.metalness = 1; m.roughness = 0.16; m.envMapIntensity = 1.8; }
+    else if (role === 'cloth') { m.color.setHex(def.cloth); m.metalness = 0; m.roughness = 0.88; }
+    else if (role === 'clothDark') { m.color.setHex(def.clothDark); m.metalness = 0; m.roughness = 0.9; }
+    else if (role === 'leather') { m.color.setHex(def.leather); m.metalness = 0.05; m.roughness = 0.68; }
+    else if (role === 'cape') { m.color.setHex(def.cape); m.metalness = 0; m.roughness = 0.92; m.side = 2; }
+    else if (role === 'plume') { m.color.setHex(def.plume || 0xf0ece0); m.metalness = 0; m.roughness = 0.95; }
+    else if (role === 'gem') {
+      m.color.setHex(def.gem); m.metalness = 0.1; m.roughness = 0.2;
+      m.emissive = new K.Color(def.gem); m.emissiveIntensity = 1.35;
+    }
+    else if (role === 'skin') { m.color.setHex(0xe9b98d); m.metalness = 0; m.roughness = 0.62; }
+    else if (role === 'hair') { m.color.setHex(0x241a12); m.metalness = 0; m.roughness = 0.7; }
+    else if (role === 'eye') { m.color.setHex(0x0d0d12); m.metalness = 0.2; m.roughness = 0.25; }
+    else if (role === 'wood') { m.color.setHex(0x4a2f1c); m.metalness = 0; m.roughness = 0.8; }
+    else if (role === 'bone') { m.color.setHex(0xd9cfb2); m.metalness = 0; m.roughness = 0.55; }
+    else if (role === 'void') { m.color.setHex(0x0b0d10); m.metalness = 0.1; m.roughness = 0.9; m.side = 2; }
+    else if (role === 'evilGem') {
+      m.color.setHex(def.gem); m.metalness = 0.2; m.roughness = 0.3;
+      m.emissive = new K.Color(def.gem); m.emissiveIntensity = 2.2;
+    }
+    m.needsUpdate = true;
+    MATS[key] = m;
+    return m;
+  }
+
+  function part(g, material) {
+    var mesh = new K.Mesh(g, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = false;
+    return mesh;
+  }
+
+  // ---------------------------------------------------------------- mounting
+  // Place obj at a position/orientation expressed in MODEL space, parented to
+  // a bone. Removes all guesswork about each bone's local axes.
+  var MODEL = null, MOUNTED = [];
+  function mount(bone, obj, pos, rot) {
+    var model = MODEL;
+    model.updateWorldMatrix(true, true);
+    var boneInModel = new K.M4().copy(model.matrixWorld).invert().multiply(bone.matrixWorld);
+    var want = new K.M4().compose(
+      new K.V3(pos[0], pos[1], pos[2]),
+      new K.Q().setFromEuler(new K.E(rot ? rot[0] : 0, rot ? rot[1] : 0, rot ? rot[2] : 0)),
+      new K.V3(1, 1, 1));
+    var local = boneInModel.invert().multiply(want);
+    local.decompose(obj.position, obj.quaternion, obj.scale);
+    bone.add(obj);
+    obj.userData.artProp = true;
+    (MODEL.userData.artProps = MODEL.userData.artProps || []).push(obj);
+    return obj;
+  }
+
+  // ------------------------------------------------------------- prop kits
+  function propKit(def, model) {
+    var G = new K.Group();
+    var by = function (obj) { obj.userData.model = model; return obj; };
+
+    // ---- weapon in the right hand -------------------------------------
+    var wp = new K.Group();
+    if (def.weapon === 'swordshield' || def.weapon === 'dualswords') {
+      var bladeO = [[0, 0.52], [0.035, 0.42], [0.032, -0.30], [0, -0.42], [-0.032, -0.30], [-0.035, 0.42]];
+      wp.add(part(dome(bladeO, 0.014, 0.016), mat(def, 'metal')));
+      var edge = part(dome(bladeO.map(function (p) { return [p[0] * 1.3, p[1] * 1.05]; }), 0.006, 0.002), mat(def, 'trim'));
+      edge.position.z = -0.008; wp.add(edge);
+      var g1 = part(box(0.24, 0.03, 0.045), mat(def, 'trim'));
+      g1.position.y = -0.02; wp.add(g1);
+      var grip = part(cyl(0.021, 0.023, 0.16, 8), mat(def, 'leather'));
+      grip.position.y = -0.11; wp.add(grip);
+      var pom = part(sph(0.035, 8), mat(def, 'metal'));
+      pom.position.y = -0.2; wp.add(pom);
+      var gem = part(new K.OctahedronGeometry(0.032, 0), mat(def, 'gem'));
+      gem.position.y = 0.05; wp.add(gem);
+    } else if (def.weapon === 'greatsword') {
+      var bladeG = [[0, 0.78], [0.052, 0.62], [0.05, -0.34], [0, -0.52], [-0.05, -0.34], [-0.052, 0.62]];
+      wp.add(part(dome(bladeG, 0.018, 0.022), mat(def, 'metal')));
+      var edgeG = part(dome(bladeG.map(function (p) { return [p[0] * 1.28, p[1] * 1.05]; }), 0.008, 0.003), mat(def, 'trim'));
+      edgeG.position.z = -0.01; wp.add(edgeG);
+      var g2 = part(box(0.34, 0.035, 0.06), mat(def, 'trim'));
+      g2.position.y = -0.03; wp.add(g2);
+      var grip2 = part(cyl(0.024, 0.026, 0.24, 8), mat(def, 'leather'));
+      grip2.position.y = -0.17; wp.add(grip2);
+      var pom2 = part(sph(0.04, 8), mat(def, 'trim'));
+      pom2.position.y = -0.3; wp.add(pom2);
+      var gem2 = part(new K.OctahedronGeometry(0.036, 0), mat(def, 'gem'));
+      gem2.position.y = 0.08; wp.add(gem2);
+    } else if (def.weapon === 'spear') {
+      var shaft = part(cyl(0.018, 0.022, 2.35, 8), mat(def, 'wood'));
+      shaft.position.y = 0.35; wp.add(shaft);
+      var leaf = part(prism([[0, 0.34], [0.045, 0.13], [0.03, -0.02], [0, -0.06], [-0.03, -0.02], [-0.045, 0.13]], 0.014), mat(def, 'trim'));
+      leaf.position.y = 1.42; wp.add(leaf);
+      var coll = part(cyl(0.028, 0.028, 0.05, 8), mat(def, 'metal'));
+      coll.position.y = 1.24; wp.add(coll);
+      var tass = part(cone(0.05, 0.16, 8), mat(def, 'cape'));
+      tass.position.y = 1.16; tass.rotation.x = Math.PI; wp.add(tass);
+    } else if (def.weapon === 'staff') {
+      var st = part(cyl(0.017, 0.021, 1.75, 8), mat(def, 'wood'));
+      st.position.y = 0.42; wp.add(st);
+      var orb = part(sph(0.085, 14), mat(def, 'gem'));
+      orb.position.y = 1.34; wp.add(orb);
+      var ring = part(torus(0.13, 0.012, Math.PI * 2), mat(def, 'trim'));
+      ring.position.y = 1.34; ring.rotation.x = Math.PI / 2; wp.add(ring);
+      var ring2 = part(torus(0.1, 0.01, Math.PI * 2), mat(def, 'trim'));
+      ring2.position.y = 1.34; ring2.rotation.y = Math.PI / 2; wp.add(ring2);
+      var claw = part(cone(0.055, 0.16, 6), mat(def, 'trim'));
+      claw.position.y = 1.47; wp.add(claw);
+    } else if (def.weapon === 'bow') {
+      var arc = part(torus(0.52, 0.026, Math.PI * 1.05), mat(def, 'wood'));
+      arc.rotation.z = -Math.PI * 0.52; wp.add(arc);
+      var tipA = part(cone(0.03, 0.1, 6), mat(def, 'trim')); tipA.position.set(0.03, 0.5, 0); wp.add(tipA);
+      var tipB = part(cone(0.03, 0.1, 6), mat(def, 'trim')); tipB.position.set(0.03, -0.5, 0); tipB.rotation.z = Math.PI; wp.add(tipB);
+      var string = part(cyl(0.004, 0.004, 1.0, 4), mat(def, 'trim'));
+      string.position.set(0.03, 0, 0); wp.add(string);
+      var gripB = part(cyl(0.028, 0.028, 0.18, 8), mat(def, 'leather'));
+      gripB.position.set(-0.02, 0, 0); gripB.rotation.z = Math.PI / 2; wp.add(gripB);
+    } else if (def.weapon === 'towershield') {
+      var hs = part(cyl(0.024, 0.028, 1.0, 8), mat(def, 'wood'));
+      hs.position.y = 0.34; wp.add(hs);
+      var head = part(box(0.2, 0.26, 0.2), mat(def, 'metal'));
+      head.position.y = 0.92; wp.add(head);
+      for (var i = 0; i < 4; i++) {
+        var sp = part(cone(0.045, 0.1, 5), mat(def, 'metalDark'));
+        sp.position.set(Math.cos(i * 1.57) * 0.11, 0.92, Math.sin(i * 1.57) * 0.11);
+        sp.rotation.z = Math.cos(i * 1.57) * -1.57; sp.rotation.x = Math.sin(i * 1.57) * 1.57;
+        wp.add(sp);
+      }
+      var hgem = part(new K.OctahedronGeometry(0.03, 0), mat(def, 'gem'));
+      hgem.position.set(0, 0.92, 0.11); wp.add(hgem);
+    }
+    G.add(wp);
+    G.userData.weapon = wp;
+
+    // ---- left hand ----------------------------------------------------
+    var L = new K.Group();
+    if (def.weapon === 'swordshield' || def.weapon === 'spear') {
+      var shield = new K.Group();
+      var outline = def.weapon === 'spear'
+        ? [[0, 0.26], [0.24, 0.2], [0.26, -0.16], [0, -0.28], [-0.26, -0.16], [-0.24, 0.2]]
+        : [[0, 0.3], [0.26, 0.16], [0.24, -0.12], [0, -0.34], [-0.24, -0.12], [-0.26, 0.16]];
+      var rim = part(dome(outline.map(function (p) { return [p[0] * 1.13, p[1] * 1.13]; }), 0.05, 0.02), mat(def, 'trim'));
+      rim.position.z = -0.006; shield.add(rim);
+      var field = part(dome(outline, 0.045, 0.055), mat(def, 'metalDark'));
+      shield.add(field);
+      var face = part(dome(outline.map(function (p) { return [p[0] * 0.72, p[1] * 0.72]; }), 0.06, 0.06), mat(def, 'cloth'));
+      face.position.z = 0.012; shield.add(face);
+      var boss = part(sph(0.052, 12), mat(def, 'trim'));
+      boss.position.z = 0.07; shield.add(boss);
+      var sgem = part(new K.OctahedronGeometry(0.038, 0), mat(def, 'gem'));
+      sgem.position.z = 0.105; shield.add(sgem);
+      var cross = part(box(0.022, 0.4, 0.02), mat(def, 'trim'));
+      cross.position.z = 0.055; shield.add(cross);
+      L.add(shield);
+    } else if (def.weapon === 'towershield') {
+      var ts = new K.Group();
+      var o2 = [[0, 0.46], [0.3, 0.4], [0.32, -0.3], [0, -0.46], [-0.32, -0.3], [-0.3, 0.4]];
+      ts.add(part(prism(o2.map(function (p) { return [p[0] * 1.07, p[1] * 1.07]; }), 0.035), mat(def, 'trim')));
+      ts.add(part(prism(o2, 0.04), mat(def, 'metal')));
+      for (var r = -1; r <= 1; r++) {
+        var rib = part(box(0.035, 0.8, 0.02), mat(def, 'trim'));
+        rib.position.set(r * 0.16, 0, 0.03); ts.add(rib);
+      }
+      var tgem = part(new K.OctahedronGeometry(0.05, 0), mat(def, 'gem'));
+      tgem.position.z = 0.05; ts.add(tgem);
+      L.add(ts);
+    } else if (def.weapon === 'dualswords') {
+      var w2 = wp.clone();
+      w2.scale.setScalar(0.92);
+      L.add(w2);
+    }
+    G.add(L);
+    G.userData.offhand = L;
+
+    // ---- back: cape / quiver / tabard --------------------------------
+    var B = new K.Group();
+    if (def.cape) {
+      var cape = part(cloth(0.32, 0.56, 0.94, 8, 0.16, 0.06), mat(def, 'cape'));
+      B.add(cape);
+    }
+    if (def.weapon === 'bow') {
+      var q = part(cyl(0.06, 0.05, 0.36, 8), mat(def, 'leather'));
+      q.position.set(-0.14, -0.1, -0.05); q.rotation.z = 0.35; B.add(q);
+      for (var a = 0; a < 3; a++) {
+        var ar = part(cyl(0.007, 0.007, 0.44, 4), mat(def, 'wood'));
+        ar.position.set(-0.14 + a * 0.03, 0.1, -0.05); ar.rotation.z = 0.35; B.add(ar);
+        var fl = part(cone(0.026, 0.08, 5), mat(def, 'cape'));
+        fl.position.set(-0.06 + a * 0.03, 0.3, -0.05); fl.rotation.z = 0.35; B.add(fl);
+      }
+    }
+    G.add(B);
+
+    // ---- head: crest / plume / halo ----------------------------------
+    var H = new K.Group();
+    if (def.plume) {
+      var pl = new K.Group();
+      for (var pi = 0; pi < 3; pi++) {
+        var feather = part(cone(0.055 - pi * 0.008, 0.34 - pi * 0.05, 6), mat(def, 'plume'));
+        feather.position.set(0, 0.10 + pi * 0.01, 0.02 + pi * 0.05);
+        feather.rotation.x = 1.0 + pi * 0.15;
+        pl.add(feather);
+      }
+      H.add(pl);
+      var fin = part(prism([[0, 0.07], [0.022, 0.0], [0.03, -0.09], [0, -0.12], [-0.03, -0.09], [-0.022, 0.0]], 0.026), mat(def, 'trim'));
+      fin.position.set(0, 0.05, 0.0); H.add(fin);
+    }
+    if (def.weapon === 'greatsword') {
+      var hn1 = part(cone(0.045, 0.26, 6), mat(def, 'metal'));
+      hn1.position.set(0.13, 0.06, 0); hn1.rotation.z = -0.9; H.add(hn1);
+      var hn2 = part(cone(0.045, 0.26, 6), mat(def, 'metal'));
+      hn2.position.set(-0.13, 0.06, 0); hn2.rotation.z = 0.9; H.add(hn2);
+    }
+    if (def.weapon === 'staff') {
+      var halo = part(torus(0.17, 0.012, Math.PI * 2), mat(def, 'gem'));
+      halo.rotation.x = Math.PI / 2; halo.position.y = 0.26; H.add(halo);
+    }
+    G.add(H);
+    G.userData.back = B;
+    G.userData.head = H;
+    return G;
+  }
+
+  // Position of a bone expressed in model space, at the current pose.
+  function boneModelPos(bone) {
+    if (!bone) return new K.V3(0, 0, 0);
+    MODEL.updateWorldMatrix(true, true);
+    var v = new K.V3().setFromMatrixPosition(bone.matrixWorld);
+    v.applyMatrix4(new K.M4().copy(MODEL.matrixWorld).invert());
+    return v;
+  }
+
+  // ------------------------------------------------------- body materials
+  function roleOf(name) {
+    if (!name) return null;
+    if (/Eyebrow/.test(name)) return 'hair';
+    if (/Eyes/.test(name)) return 'eye';
+    if (/Hood/.test(name)) return 'cloth';
+    if (/Pauldron/.test(name)) return 'metal';
+    if (/Bracer/.test(name)) return 'metalDark';
+    if (/KneePads/.test(name)) return 'metal';
+    if (/Boots/.test(name)) return 'leather';
+    if (/Belts/.test(name)) return 'leather';
+    if (/Legs/.test(name)) return 'clothDark';
+    if (/Arms_Elf|Arms_Elf_Male_Body/.test(name)) return 'skin';
+    if (/SuperHero_Male/.test(name)) return 'skin';
+    if (/Body_Male_Ranger_Body/.test(name)) return 'cloth';
+    return null;
+  }
+
+  function dressBody(model, def) {
+    model.traverse(function (o) {
+      if (!o.isMesh) return;
+      var role = roleOf(o.name);
+      if (!role) return;
+      var m = o.material;
+      if (!m) return;
+      m.map = null;
+      if (role === 'metal') { m.color.setHex(def.metal); m.metalness = 1; m.roughness = 0.26; m.envMapIntensity = 1.5; }
+      else if (role === 'metalDark') { m.color.setHex(def.metalDark); m.metalness = 1; m.roughness = 0.36; }
+      else if (role === 'cloth') { m.color.setHex(def.cloth); m.metalness = 0; m.roughness = 0.85; }
+      else if (role === 'clothDark') { m.color.setHex(def.clothDark); m.metalness = 0; m.roughness = 0.9; }
+      else if (role === 'leather') { m.color.setHex(def.leather); m.metalness = 0.04; m.roughness = 0.7; }
+      else if (role === 'skin') { m.color.setHex(0xe9b98d); m.metalness = 0; m.roughness = 0.6; }
+      else if (role === 'hair') { m.color.setHex(0x241a12); m.metalness = 0; m.roughness = 0.7; }
+      else if (role === 'eye') { m.color.setHex(0x0d0d12); m.metalness = 0.2; m.roughness = 0.25; }
+      m.needsUpdate = true;
+    });
+  }
+
+  // The helm and sword the build already ships, re-tinted to the class.
+  function retintGear(model, def) {
+    var head = model.getObjectByName('Head');
+    if (head) {
+      head.children.forEach(function (c) {
+        if (c.isMesh || c.isBone) return;
+        c.name = c.name || 'art.helm';
+        c.traverse(function (o) {
+          if (!o.isMesh || !o.material) return;
+          var hex = o.material.color.getHex();
+          if (hex === 0x2a2f33) { o.material.color.setHex(def.metalDark); o.material.metalness = 1; o.material.roughness = 0.4; }
+          else { o.material.color.setHex(def.metal); o.material.metalness = 1; o.material.roughness = 0.24; }
+          o.material.map = null;
+          o.material.needsUpdate = true;
+        });
+      });
+    }
+    var sword = model.getObjectByName('sword');
+    if (sword) {
+      sword.traverse(function (o) {
+        if (!o.isMesh || !o.material) return;
+        var hex = o.material.color.getHex();
+        if (hex === 0x53331f) { o.material.color.setHex(def.leather); o.material.metalness = 0.1; o.material.roughness = 0.8; }
+        else { o.material.color.setHex(def.trim); o.material.metalness = 1; o.material.roughness = 0.18; }
+        o.material.map = null;
+        o.material.needsUpdate = true;
+      });
+    }
+  }
+
+  // -------------------------------------------------------------- dressing
+  function undress(model) {
+    var mine = model.userData.artProps || [];
+    mine.forEach(function (o) { if (o.parent) o.parent.remove(o); });
+    model.userData.artProps = [];
+  }
+
+  function dressHero(classKey) {
+    var def = CLASSES[classKey] || CLASSES.gold;
+    var model = hero.model;
+    MODEL = model;
+    MATS = {};
+    undress(model);
+    dressBody(model, def);
+    retintGear(model, def);
+
+    var kit = propKit(def, model);
+    kit.userData.artProp = true;
+    var handR = model.getObjectByName('hand_r');
+    var handL = model.getObjectByName('hand_l');
+    var spine = model.getObjectByName('spine_03');
+    var head = model.getObjectByName('Head');
+
+    var hiddenSword = model.getObjectByName('sword');
+    if (hiddenSword) hiddenSword.visible = false;
+    var hooded = def.headgear === 'hood';
+    model.traverse(function (o) {
+      if (o.isMesh && /Hood/.test(o.name)) o.visible = hooded;
+    });
+    if (head) {
+      var helm = head.children.filter(function (c) { return !c.isMesh && !c.isBone; })[0];
+      if (helm) helm.visible = !hooded;
+    }
+
+    var rp = boneModelPos(handR), lp = boneModelPos(handL), sp = boneModelPos(spine), hp = boneModelPos(head);
+    if (handR) mount(handR, kit.userData.weapon, [rp.x, rp.y + 0.02, rp.z - 0.05], [-0.30, 0, -0.22]);
+    if (handL) mount(handL, kit.userData.offhand, [lp.x - 0.02, lp.y - 0.02, lp.z - 0.10], [-0.06, 0.30, 0]);
+    if (spine) mount(spine, kit.userData.back, [sp.x, sp.y + 0.17, sp.z + 0.16], [0.10, 0, 0]);
+    if (head) mount(head, kit.userData.head, [hp.x, hp.y + 0.12, hp.z + 0.01], [0, 0, 0]);
+    return def;
+  }
+
+  // ---------------------------------------------------------------- enemies
+  var ENEMIES = {
+    ghoul: { gem: 0x8dff7a, cloth: 0x2c3326, clothDark: 0x1b2018, metal: 0x3a4038, metalDark: 0x22271f, leather: 0x33291d, trim: 0x6f7a63, cape: 0x2a3324, weapon: 'claws' },
+    brute: { gem: 0xff7a3c, cloth: 0x3a2a22, clothDark: 0x241a14, metal: 0x4a4038, metalDark: 0x2b241f, leather: 0x3a2b1d, trim: 0x8a7458, cape: 0x3a2a22, weapon: 'club' },
+    wraith: { gem: 0x66d8ff, cloth: 0x1a2230, clothDark: 0x0f1520, metal: 0x2b3444, metalDark: 0x1a2029, leather: 0x1d2530, trim: 0x5d7f96, cape: 0x1a2230, weapon: 'none' }
+  };
+
+  function shapeEnemy(enemy, variantKey, index) {
+    var def = ENEMIES[variantKey] || ENEMIES.ghoul;
+    var model = enemy.model;
+    MODEL = model;
+    MATS = {};
+    undress(model);
+    dressBody(model, def);
+
+    var head = model.getObjectByName('Head');
+    var handR = model.getObjectByName('hand_r');
+    var handL = model.getObjectByName('hand_l');
+    var spine = model.getObjectByName('spine_02');
+    var pelvis = model.getObjectByName('pelvis');
+
+    // helmet and sword off: no player silhouette on an enemy.
+    if (head) {
+      head.children.forEach(function (c) {
+        if (c.isMesh || c.isBone) return;
+        c.visible = false;
+      });
+    }
+    var sw = model.getObjectByName('sword');
+    if (sw) sw.visible = false;
+
+    var G = new K.Group();
+    G.userData.artProp = true;
+
+    if (variantKey === 'ghoul') {
+      // long arms, horns, claws
+      ['upperarm_l', 'upperarm_r', 'lowerarm_l', 'lowerarm_r'].forEach(function (n) {
+        var b = model.getObjectByName(n); if (b) b.scale.set(1, 1.22, 1);
+      });
+      var hp = boneModelPos(head);
+      var hornG = new K.Group();
+      [1, -1].forEach(function (s) {
+        var h = part(cone(0.03, 0.19, 6), mat(def, 'bone'));
+        h.position.set(s * 0.075, 0.03, 0.0); h.rotation.z = s * -0.95; h.rotation.x = 0.1;
+        hornG.add(h);
+      });
+      var eyeGlow = part(sph(0.024, 8), mat(def, 'evilGem'));
+      eyeGlow.position.set(0.042, 0.0, 0.062); hornG.add(eyeGlow);
+      var eyeGlow2 = eyeGlow.clone(); eyeGlow2.position.x = -0.042; hornG.add(eyeGlow2);
+      if (head) mount(head, hornG, [hp.x, hp.y + 0.055, hp.z], [0, 0, 0]);
+      var claws = new K.Group();
+      [1, -1].forEach(function (s) {
+        var c = part(cone(0.018, 0.14, 5), mat(def, 'bone'));
+        c.position.set(s * 0.018, -0.045, 0.018); c.rotation.x = Math.PI * 0.55; claws.add(c);
+      });
+      var rp = boneModelPos(handR), lp = boneModelPos(handL);
+      if (handR) mount(handR, claws.clone(), [rp.x, rp.y, rp.z], [0, 0, 0]);
+      if (handL) mount(handL, claws.clone(), [lp.x, lp.y, lp.z], [0, 0, 0]);
+      var sp2 = boneModelPos(spine);
+      var spikes = new K.Group();
+      for (var i = 0; i < 4; i++) {
+        var sp = part(cone(0.026, 0.11 + i * 0.02, 5), mat(def, 'bone'));
+        sp.position.set(0, -i * 0.11, 0.10); sp.rotation.x = 0.9; spikes.add(sp);
+      }
+      if (spine) mount(spine, spikes, [sp2.x, sp2.y + 0.04, sp2.z], [0, 0, 0]);
+      // no soldier's kit: hood, pauldrons, bracers, belt and knee guards off
+      model.traverse(function (o) {
+        if (!o.isMesh) return;
+        if (/Pauldron|Bracer|Belts|KneePads|Hood/.test(o.name)) o.visible = false;
+        if (/Boots/.test(o.name) && o.material) {
+          o.material.color.setHex(0x24291f); o.material.metalness = 0; o.material.roughness = 0.95;
+        }
+      });
+    } else if (variantKey === 'brute') {
+      ['upperarm_l', 'upperarm_r'].forEach(function (n) {
+        var b = model.getObjectByName(n); if (b) b.scale.set(1.35, 1.1, 1.35);
+      });
+      if (head) head.scale.setScalar(0.86);
+      var sh = new K.Group();
+      [1, -1].forEach(function (s) {
+        var p = part(sph(0.17, 10), mat(def, 'metalDark'));
+        p.position.set(s * 0.34, 1.42, 0); p.scale.set(1.15, 0.85, 1.05); sh.add(p);
+        var spike = part(cone(0.05, 0.2, 6), mat(def, 'metal'));
+        spike.position.set(s * 0.36, 1.56, 0); spike.rotation.z = s * -0.35; sh.add(spike);
+      });
+      if (spine) mount(spine, sh, [0, 1.42, 0], [0, 0, 0]);
+      var club = new K.Group();
+      var handle = part(cyl(0.03, 0.035, 0.8, 8), mat(def, 'wood'));
+      handle.position.y = 0.3; club.add(handle);
+      var headc = part(box(0.19, 0.24, 0.19), mat(def, 'metalDark'));
+      headc.position.y = 0.82; club.add(headc);
+      for (var j = 0; j < 6; j++) {
+        var st = part(cone(0.035, 0.09, 5), mat(def, 'metal'));
+        var ang = j / 6 * Math.PI * 2;
+        st.position.set(Math.cos(ang) * 0.11, 0.82 + Math.sin(ang) * 0.13, 0);
+        st.rotation.z = ang - Math.PI / 2; club.add(st);
+      }
+      if (handR) mount(handR, club, [-0.6, 1.1, 0.14], [0.3, 0, 0.25]);
+    } else {
+      // wraith: no legs, long tattered robe, floats
+      ['thigh_l', 'thigh_r', 'calf_l', 'calf_r'].forEach(function (n) {
+        var b = model.getObjectByName(n); if (b) b.scale.set(1, 0.001, 1);
+      });
+      model.traverse(function (o) {
+        if (o.isMesh && /Legs|Boots|KneePads/.test(o.name)) o.visible = false;
+      });
+      var robe = part(cloth(0.46, 0.78, 1.05, 9, 0.1, 0.14), mat(def, 'void'));
+      robe.position.y = 0.98;
+      if (pelvis) mount(pelvis, robe, [0, 0.98, 0.02], [0, 0, 0]);
+      var hood = new K.Group();
+      [1, -1].forEach(function (s) {
+        var e = part(sph(0.03, 8), mat(def, 'evilGem'));
+        e.position.set(s * 0.045, 0.02, 0.07); hood.add(e);
+      });
+      if (head) mount(head, hood, [0, 1.62, 0.03], [0, 0, 0]);
+      enemy.root.position.y += 0.16;
+    }
+
+    // darker, colder skin for all enemies
+    model.traverse(function (o) {
+      if (o.isMesh && o.material && /SuperHero_Male|Arms_Elf|Face/.test(o.name)) {
+        o.material.color.setHex(variantKey === 'wraith' ? 0x8fa6b8 : 0x9aa88c);
+        o.material.metalness = 0; o.material.roughness = 0.75;
+      }
+    });
+
+    if (G.children.length) { G.userData.artProp = true; model.add(G); }
+    if (variantKey === 'ghoul') lean(model, -0.20);
+    else if (variantKey === 'brute') lean(model, -0.12);
+    else lean(model, -0.04);
+    return def;
+  }
+
+  // Tilt a whole model forward from its own root, so a crouched enemy reads as
+  // a different creature even though it shares the player rig.
+  function lean(model, angle) {
+    if (model.userData.artLean) { model.userData.artLean.rotation.x = angle; return; }
+    var parent = model.parent;
+    if (!parent) return;
+    var w = new K.Group();
+    parent.add(w);
+    w.add(model);
+    w.rotation.x = angle;
+    model.userData.artLean = w;
+  }
+
+  // ----------------------------------------------------------------- lights
+  function rimLights() {
+    if (window.__artLights) return;
+    var root = scene;
+    var key = new K.Light(0xffd9a0, 0.78);
+    key.position.set(-6, 7, -7);
+    var fill = new K.Light(0x9fc8ff, 0.42);
+    fill.position.set(7, 4, 5);
+    root.add(key); root.add(fill);
+    window.__artLights = { key: key, fill: fill };
+  }
+
+  // ------------------------------------------------------------------- boot
+  function apply(classKey) {
+    if (!hero) return null;
+    var def = dressHero(classKey || 'gold');
+    rimLights();
+    (window.__enemies || []).forEach(function (e, i) {
+      var variants = ['ghoul', 'ghoul', 'brute', 'wraith'];
+      shapeEnemy(e, variants[i % variants.length], i);
+    });
+    window.__art.current = classKey || 'gold';
+    return { cls: def.ar, weapon: def.weapon };
+  }
+
+  var bootTimer = null;
+  function boot() {
+    if (window.__art.ready || bootTimer) return;
+    var tries = 0;
+    var timer = bootTimer = setInterval(function () {
+      tries++;
+      if (window.__ready && window.__hero && window.__hero.model) {
+        clearInterval(timer); bootTimer = null;
+        hero = window.__hero;
+        scene = hero.root;
+        while (scene.parent) scene = scene.parent;
+        try { collect(); } catch (e) { console.warn('art collect failed', e); return; }
+        var q = new URLSearchParams(location.search);
+        apply(q.get('class') || 'gold');
+        window.__art.ready = true;
+        console.log('art ready', window.__art.current);
+      } else if (tries > 400) { clearInterval(timer); bootTimer = null; }
+    }, 100);
+  }
+
+  window.__art = { classes: CLASSES, enemies: ENEMIES, apply: apply, boot: boot, ready: false, current: null };
+  boot();
+})();
