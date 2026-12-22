@@ -14,9 +14,9 @@
   // cloth = gambeson/tabard, clothDark = trousers, leather = straps/boots,
   // trim = bright edge metal, gem = single saturated accent, cape/plume = cloth.
   var CLASSES = {
-    gold: { ar: 'الفارس الذهبي', metal: 0xe8c25a, metalDark: 0xa8812c, cloth: 0x2f3272, clothDark: 0x1b1d47,
-      leather: 0x4b3520, trim: 0xf7e9bd, gem: 0x6ae8f2, cape: 0x353b2a, plume: 0xf6f2e6,
-      weapon: 'swordshield', silhouette: 'plume+cape+kiteshield', cavity: 0.72 },
+    gold: { ar: 'الفارس الذهبي', metal: 0xf7d264, metalDark: 0x8a6a1e, cloth: 0x2f3272, clothDark: 0x1b1d47,
+      leather: 0x3a2817, trim: 0xfff2c4, gem: 0x6ae8f2, cape: 0x252c1d, plume: 0xf6f2e6,
+      weapon: 'swordshield', silhouette: 'plume+cape+kiteshield', cavity: 0.88 },
     blue: { ar: 'الفارس الأزرق', metal: 0xc6d5e6, metalDark: 0x7d92ad, cloth: 0x1e4177, clothDark: 0x122a4d,
       leather: 0x333b48, trim: 0xeef5ff, gem: 0x54a9ff, cape: 0x16233d, plume: 0xa9d8ff,
       weapon: 'greatsword', silhouette: 'horned great-helm+longblade' },
@@ -848,6 +848,13 @@
       var rp = boneModelPos(handR), lp = boneModelPos(handL);
       if (handR) mount(handR, claws.clone(), [rp.x, rp.y, rp.z], [0, 0, 0]);
       if (handL) mount(handL, claws.clone(), [lp.x, lp.y, lp.z], [0, 0, 0]);
+      var sp2 = boneModelPos(spine);
+      var spikes = new K.Group();
+      for (var i = 0; i < 4; i++) {
+        var sp = part(cone(0.026, 0.11 + i * 0.02, 5), mat(def, 'bone'));
+        sp.position.set(0, -i * 0.11, 0.10); sp.rotation.x = 0.9; spikes.add(sp);
+      }
+      if (spine) mount(spine, spikes, [sp2.x, sp2.y + 0.04, sp2.z], [0, 0, 0]);
       // Shoulder plates and bracers: a ghoul made of bare pale skin reads as an
       // unfinished mannequin next to the brute. Give it forged scrap armour.
       var gsh = new K.Group();
@@ -864,13 +871,6 @@
         var br = part(cyl(0.052, 0.062, 0.19, 8), mat(def, 'metal'));
         mount(b, br, [bp.x, bp.y, bp.z], [0, 0, 0]);
       });
-      var sp2 = boneModelPos(spine);
-      var spikes = new K.Group();
-      for (var i = 0; i < 4; i++) {
-        var sp = part(cone(0.026, 0.11 + i * 0.02, 5), mat(def, 'bone'));
-        sp.position.set(0, -i * 0.11, 0.10); sp.rotation.x = 0.9; spikes.add(sp);
-      }
-      if (spine) mount(spine, spikes, [sp2.x, sp2.y + 0.04, sp2.z], [0, 0, 0]);
       // no soldier's kit: hood, pauldrons, bracers, belt and knee guards off
       model.traverse(function (o) {
         if (!o.isMesh) return;
@@ -884,11 +884,18 @@
         var b = model.getObjectByName(n); if (b) b.scale.set(1.35, 1.1, 1.35);
       });
       if (head) head.scale.setScalar(0.86);
+      // a smooth dark sphere reads as a glossy ball; a flattened plate with a
+      // rim and a spike reads as a pauldron, and the matte finish kills the
+      // hard highlight that made it look like a ball bearing
       var sh = new K.Group();
+      var plateMat = mat(def, 'metalDark').clone();
+      plateMat.metalness = 0.25; plateMat.roughness = 0.72; plateMat.envMapIntensity = 0.25;
       [1, -1].forEach(function (s) {
-        var p = part(sph(0.17, 10), mat(def, 'metalDark'));
-        p.position.set(s * 0.34, 0, 0); p.scale.set(1.15, 0.85, 1.05); sh.add(p);
-        var spike = part(cone(0.05, 0.2, 6), mat(def, 'metal'));
+        var p = part(sph(0.18, 12), plateMat);
+        p.position.set(s * 0.34, 0.02, 0); p.scale.set(1.15, 0.52, 1.08); sh.add(p);
+        var lip = part(torus(0.185, 0.022), mat(def, 'metal'));
+        lip.position.set(s * 0.34, -0.035, 0); lip.rotation.x = Math.PI / 2; lip.scale.set(1.1, 1, 1.02); sh.add(lip);
+        var spike = part(cone(0.045, 0.17, 6), mat(def, 'metal'));
         spike.position.set(s * 0.36, 0.14, 0); spike.rotation.z = s * -0.35; sh.add(spike);
       });
       if (spine) mount(spine, sh, [0, 1.42, 0], [0, 0, 0]);
