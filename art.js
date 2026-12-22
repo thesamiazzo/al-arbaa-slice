@@ -16,7 +16,7 @@
   var CLASSES = {
     gold: { ar: 'الفارس الذهبي', metal: 0xe8c25a, metalDark: 0xa8812c, cloth: 0x2f3272, clothDark: 0x1b1d47,
       leather: 0x4b3520, trim: 0xf7e9bd, gem: 0x6ae8f2, cape: 0x353b2a, plume: 0xf6f2e6,
-      weapon: 'swordshield', silhouette: 'plume+cape+kiteshield' },
+      weapon: 'swordshield', silhouette: 'plume+cape+kiteshield', cavity: 0.72 },
     blue: { ar: 'الفارس الأزرق', metal: 0xc6d5e6, metalDark: 0x7d92ad, cloth: 0x1e4177, clothDark: 0x122a4d,
       leather: 0x333b48, trim: 0xeef5ff, gem: 0x54a9ff, cape: 0x16233d, plume: 0xa9d8ff,
       weapon: 'greatsword', silhouette: 'horned great-helm+longblade' },
@@ -56,13 +56,14 @@
   }
   // A flat toon material when the bundle exposes it, otherwise the material the
   // scene already uses, so this never breaks a build that cannot reach three.
-  function blankMat() {
+  function blankMat(noRamp) {
     // Only ever the material class the live scene already uses. Constructing a
     // material from window.__THREE__ risks a second three instance, and a
     // material the renderer cannot program throws on every frame.
     var m = new K.Mat({ color: 0xffffff });
     // Toon ramp: quantise the lit colour into four bands inside the shader of a
     // material the renderer already owns. No new classes, no second instance.
+    if (noRamp) return m;
     m.onBeforeCompile = function (sh) {
       sh.fragmentShader = sh.fragmentShader.replace(
         '#include <dithering_fragment>',
@@ -236,6 +237,13 @@
       cc.multiplyScalar(role === 'capeD' ? 0.52 : 0.74);
       m.color.copy(cc); m.metalness = 0; m.roughness = 0.92; m.side = 2;
     }
+    else if (role === 'crestMetal') {
+      // metalness 1 mirrors the bright environment and turns gold into white
+      m.color.setHex(def.metal); m.metalness = 0.35; m.roughness = 0.45; m.envMapIntensity = 0.35;
+    }
+    else if (role === 'crestDark') {
+      m.color.setHex(def.metalDark); m.metalness = 0.35; m.roughness = 0.5; m.envMapIntensity = 0.3;
+    }
     else if (role === 'plume') { m.color.setHex(def.plume || 0xf0ece0); m.metalness = 0; m.roughness = 0.95; }
     else if (role === 'gem') {
       m.color.setHex(def.gem); m.metalness = 0.1; m.roughness = 0.2;
@@ -393,10 +401,10 @@
                    [-0.27, 0.08], [-0.26, 0.29]];
       }
       // no full-face trim plate: it covered the shield and read as white card
-      var field = part(dome(outline, 0.045, 0.05), mat(def, 'metalDark'));
+      var field = part(dome(outline, 0.045, 0.030), mat(def, 'metalDark'));
       shield.add(field);
-      var face = part(dome(outline.map(function (p) { return [p[0] * 0.90, p[1] * 0.90]; }), 0.05, 0.045), mat(def, 'cloth'));
-      face.position.z = 0.012; shield.add(face);
+      var face = part(dome(outline.map(function (p) { return [p[0] * 0.90, p[1] * 0.90]; }), 0.05, 0.028), mat(def, 'cloth'));
+      face.position.z = -0.07; shield.add(face);
       var boss = part(sph(0.042, 12), mat(def, 'trim'));
       boss.position.z = 0.06; shield.add(boss);
       var sgem = part(new K.OctahedronGeometry(0.030, 0), mat(def, 'gem'));
@@ -472,14 +480,21 @@
       // curved back, short: a crest, not a plank
       var crestO = [[0.05, 0.17], [0.10, 0.11], [0.11, 0.02], [0.08, -0.06],
                     [0.02, -0.09], [-0.04, -0.06], [-0.05, 0.03], [-0.02, 0.12]];
-      var crestEdge = part(prism(crestO.map(function (q) { return [q[0] * 1.09, q[1] * 1.09]; }), 0.020), mat(def, 'metalDark'));
-      crestEdge.rotation.y = Math.PI / 2; crestEdge.rotation.x = -0.18;
-      crestEdge.position.set(0, 0.06, 0.01);
-      H.add(crestEdge);
-      var crest = part(prism(crestO, 0.050), mat(def, 'metal'));
-      crest.rotation.y = Math.PI / 2; crest.rotation.x = -0.18;
-      crest.position.set(0, 0.065, 0.01);
-      H.add(crest);
+      var crestW = [[0, 0.20], [0.045, 0.15], [0.062, 0.06], [0.050, -0.02],
+                    [0.028, -0.07], [0, -0.09], [-0.028, -0.07], [-0.050, -0.02],
+                    [-0.062, 0.06], [-0.045, 0.15]];
+      var wide = part(prism(crestW, 0.034), mat(def, 'crestDark'));
+      wide.name = 'art.crest';
+      wide.position.set(0, 0.075, 0.005);
+      H.add(wide);
+      var wideEdge = part(prism(crestW.map(function (q) { return [q[0] * 1.10, q[1] * 1.08]; }), 0.016), mat(def, 'crestMetal'));
+      wideEdge.position.set(0, 0.072, 0.005);
+      H.add(wideEdge);
+      var swept = part(prism(crestO, 0.030), mat(def, 'crestMetal'));
+      swept.name = 'art.crest';
+      swept.rotation.y = Math.PI / 2; swept.rotation.x = -0.18;
+      swept.position.set(0, 0.072, 0.01);
+      H.add(swept);
     }
     if (def.weapon === 'greatsword') {
       var hn1 = part(cone(0.045, 0.26, 6), mat(def, 'metal'));
@@ -557,8 +572,11 @@
         c.traverse(function (o) {
           if (!o.isMesh || !o.material) return;
           var hex = o.material.color.getHex();
-          if (hex === 0x2a2f33) { o.material.color.setHex(def.metalDark); o.material.metalness = 1; o.material.roughness = 0.4; }
-          else { o.material.color.setHex(def.metal); o.material.metalness = 1; o.material.roughness = 0.24; }
+          // metalness 1 on the shipped helm mirrors a bright environment and the
+          // helmet's own crest piece renders white; keep the class colour instead
+          if (hex === 0x2a2f33) { o.material.color.setHex(def.metalDark); o.material.metalness = 0.2; o.material.roughness = 0.6; }
+          else { o.material.color.setHex(def.metal); o.material.metalness = 0.15; o.material.roughness = 0.62; }
+          o.material.envMapIntensity = 0.2;
           o.material.map = null;
           o.material.needsUpdate = true;
         });
@@ -577,11 +595,48 @@
     }
   }
 
+  // ---------------------------------------------------------- cavity bake
+  // No textures exist on this model, so form has to come from the mesh itself:
+  // measure how sharply a vertex's normal disagrees with its neighbours and
+  // darken the creases. Flat plates stay clean, recesses and seams gain shadow.
+  function bakeCavity(geo, strength) {
+    var pos = geo.attributes.position, nor = geo.attributes.normal, idx = geo.index;
+    if (!pos || !nor || !idx || !pos.count) return false;
+    var n = pos.count, sum = new Float32Array(n), cnt = new Uint16Array(n);
+    for (var i = 0; i < idx.count; i += 3) {
+      var a = idx.getX(i), b = idx.getX(i + 1), c = idx.getX(i + 2);
+      var pairs = [[a, b], [b, c], [c, a]];
+      for (var k = 0; k < 3; k++) {
+        var p0 = pairs[k][0], p1 = pairs[k][1];
+        var d = nor.getX(p0) * nor.getX(p1) + nor.getY(p0) * nor.getY(p1) + nor.getZ(p0) * nor.getZ(p1);
+        sum[p0] += d; cnt[p0]++;
+        sum[p1] += d; cnt[p1]++;
+      }
+    }
+    var col = new Float32Array(n * 3);
+    for (var v = 0; v < n; v++) {
+      var d2 = cnt[v] ? sum[v] / cnt[v] : 1;
+      var t = Math.min(1, Math.max(0, (1 - d2) * 2.4));
+      var shade = 1 - strength * t;
+      col[v * 3] = shade; col[v * 3 + 1] = shade; col[v * 3 + 2] = shade;
+    }
+    var Attr = nor.constructor;
+    geo.setAttribute('color', new Attr(col, 3));
+    return true;
+  }
+
+  function cavityMaterial(base) {
+    var m = base.clone();
+    m.vertexColors = true;
+    m.needsUpdate = true;
+    return m;
+  }
+
   // The build ships three small JPEGs: a hair card atlas, a brown eye and the
   // body atlas, whose top-left corner is a painted face. Use them where they
   // carry detail the class colours cannot, and keep the class colours elsewhere.
   function texturedMat(map) {
-    var m = blankMat();
+    var m = blankMat(true);   // skin, hair and eyes stay smooth: banding ruins a face
     if (map) { m.map = map; m.color.setHex(0xffffff); }
     m.needsUpdate = true;
     return m;
@@ -589,6 +644,16 @@
 
   function restoreTextures(model) {
     var T = THREE_();
+    // the shipped hair-card mesh carries the white/grey hair atlas and reads as a
+    // white plume over the helmet until it is tinted; it is not one of my props
+    model.traverse(function (o) {
+      if (!o.isMesh || !o.material) return;
+      var mm = Array.isArray(o.material) ? o.material[0] : o.material;
+      if (!mm || !/Hair/i.test(mm.name || '')) return;
+      var hm = texturedMat(mm.map || o.userData.origMap);
+      hm.color.setHex(0x3a2a1c);
+      o.material = hm;
+    });
     model.traverse(function (o) {
       if (!o.isMesh) return;
       if (/^Face$/.test(o.name) || /Hair/i.test(o.name) || /Eyebrow/.test(o.name)) {
@@ -648,6 +713,17 @@
     undress(model);
     dressBody(model, def);
     retintGear(model, def);
+    if (def.cavity) {
+      try {
+        var done = 0;
+        model.traverse(function (o) {
+          if (!o.isMesh || !o.geometry || Array.isArray(o.material)) return;
+          if (/sword/i.test(o.name)) return;
+          if (bakeCavity(o.geometry, def.cavity)) { o.material = cavityMaterial(o.material); done++; }
+        });
+        if (window.console) console.log('art: cavity baked on ' + done + ' meshes');
+      } catch (e) { warnOnce('cavity', e); }
+    }
     try { restoreTextures(model); } catch (e) { if (window.console) console.warn('art: texture restore skipped', e); }
 
     var kit = propKit(def, model);
@@ -663,11 +739,23 @@
         if (!b) return;
         var bp = boneModelPos(b);
         var sl = new K.Group();
-        var sleeve = part(cyl(0.050, 0.058, 0.20, 10), mat(def, 'cloth'));
+        var sleeve = part(cyl(0.052, 0.066, 0.32, 10), mat(def, 'cloth'));
         sl.add(sleeve);
-        var cuff = part(torus(0.060, 0.010), mat(def, 'trim'));
-        cuff.position.y = -0.10; cuff.rotation.x = Math.PI / 2; sl.add(cuff);
-        mount(b, sl, [bp.x, bp.y - 0.03, bp.z], [0, 0, 0]);
+        var elbow = part(torus(0.066, 0.012), mat(def, 'metalDark'));
+        elbow.position.y = -0.15; elbow.rotation.x = Math.PI / 2; sl.add(elbow);
+        var cuff = part(torus(0.062, 0.012), mat(def, 'trim'));
+        cuff.position.y = -0.165; cuff.rotation.x = Math.PI / 2; sl.add(cuff);
+        mount(b, sl, [bp.x, bp.y - 0.01, bp.z], [0, 0, 0]);
+      });
+      ['lowerarm_l', 'lowerarm_r'].forEach(function (bn) {
+        var b = model.getObjectByName(bn);
+        if (!b) return;
+        var bp = boneModelPos(b);
+        var vb = new K.Group();
+        vb.add(part(cyl(0.046, 0.054, 0.19, 10), mat(def, 'cloth')));
+        var band = part(torus(0.055, 0.011), mat(def, 'metalDark'));
+        band.position.y = -0.06; band.rotation.x = Math.PI / 2; vb.add(band);
+        mount(b, vb, [bp.x, bp.y - 0.02, bp.z], [0, 0, 0]);
       });
     }
     var hiddenSword = model.getObjectByName('sword');
@@ -688,7 +776,7 @@
     var fa = forearm ? boneModelPos(forearm) : lp;
     var outX = (lp.x - rp.x) >= 0 ? 1 : -1;
     if (handR) mount(handR, kit.userData.weapon, [rp.x, rp.y + 0.02, rp.z - 0.05], [-0.30, 0, -0.22]);
-    if (forearm) mount(forearm, kit.userData.offhand, [fa.x + outX * 0.26, fa.y + 0.02, fa.z + 0.14], [-0.06, 2.08, 0]);
+    if (forearm) mount(forearm, kit.userData.offhand, [fa.x + outX * 0.17, fa.y + 0.16, fa.z + 0.30], [-0.06, 2.08, 0]);
     else if (handL) mount(handL, kit.userData.offhand, [lp.x - 0.02, lp.y - 0.02, lp.z - 0.10], [-0.06, 0.30, 0]);
     if (spine) mount(spine, kit.userData.back, [sp.x, sp.y + 0.19, sp.z - 0.23], [-0.16, 0, 0]);
     if (head) mount(head, kit.userData.head, [hp.x, hp.y + 0.12, hp.z + 0.01], [0, 0, 0]);
