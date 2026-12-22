@@ -562,10 +562,28 @@ export class Sound {
   // release falls and lands. The player learns the grammar once and it works
   // for all of them; the timbre is what tells them WHICH one is about to hit.
   // windup(kind, ms) stretches to the real telegraph length the game gives it.
+  // The two calls the game makes, exactly as slice.js should write them:
+  //
+  //   sound.windup(e.cfg && e.cfg.kind, e.windupMs);   // when the telegraph starts
+  //   sound.release(e.cfg && e.cfg.kind);              // when it lands
+  //
+  // Both are forgiving on purpose: the kind may be a string, an enemy, or an
+  // enemy's cfg; the length may be missing (700 ms default); and release() with
+  // no argument answers the last wind-up, so a missing argument cannot leave a
+  // telegraph hanging with no payoff.
+  _kindOf(kind) {
+    if (!kind) return null;
+    if (typeof kind === 'string') return kind;
+    const k = (kind.cfg && kind.cfg.kind) || kind.kind || kind.variant;
+    return typeof k === 'string' ? k : null;
+  }
+
   windup(kind, ms) {
     if (!this.ctx) return;
+    const k = this._kindOf(kind) || 'charger';
+    this._lastWindup = k;
     const d = Math.max(0.12, Math.min(4, (ms || 700) / 1000));
-    switch (kind) {
+    switch (k) {
       case 'shielder': return this._windShield(d);
       case 'charger': return this._windCharge(d);
       case 'archer': return this._windBow(d);
@@ -578,7 +596,8 @@ export class Sound {
 
   release(kind) {
     if (!this.ctx) return;
-    switch (kind) {
+    const k = this._kindOf(kind) || this._lastWindup || 'charger';
+    switch (k) {
       case 'shielder': return this._relShield();
       case 'charger': return this._relCharge();
       case 'archer': return this._relBow();
