@@ -77,6 +77,7 @@ const CSS = `
   transition:opacity .5s ease,transform .5s ease}
 .beat div.on{opacity:1;transform:none}
 body.cine-hud-hidden .hud{opacity:0;transition:opacity .6s ease}
+body.cine-hud-hidden #app{opacity:0;pointer-events:none;transition:opacity .6s ease}
 `;
 
 export const Cinema = {
@@ -203,6 +204,8 @@ export const Cinema = {
       // a beat of the hero's own idle before the camera settles on him
       h.root.visible = true;
     }
+    // the room is empty while the story is being told: the enemies appear when it ends
+    if (this.o.enemies) for (const e of this.o.enemies) if (e && e.root) e.root.visible = false;
     this._tick = this._tick.bind(this);
     if (this.audio && this.audio.setMusicMode) {
       try { this.audio.setMusicMode('cinematic'); } catch (e) {}
@@ -216,9 +219,13 @@ export const Cinema = {
     this.t = (now - this._t0) / 1000;
     this._last = now;
 
-    // hold the enemies where they stand: no patch to their loop needed
+    // hold the enemies where they stand and keep them out of the film's shots
     if (this.frozen && this.o.enemies) {
-      for (const e of this.o.enemies) if (e && e.dead <= 0) e.stun = Math.max(e.stun || 0, 0.4);
+      for (const e of this.o.enemies) {
+        if (!e) continue;
+        if (e.dead <= 0) e.stun = Math.max(e.stun || 0, 0.4);
+        if (e.root && e.root.visible) e.root.visible = false;
+      }
     }
 
     const t = this.t;
@@ -317,6 +324,9 @@ export const Cinema = {
     // hand the camera back on the next frame so the game's own lerp starts clean
     setTimeout(() => {
       this.frozen = false;
+      if (this.o.enemies) {
+        for (const e of this.o.enemies) if (e && e.root) e.root.visible = e.dead > 0 ? false : true;
+      }
       if (this.o.onFinish) { try { this.o.onFinish(); } catch (e) { console.error(e); } }
     }, 60);
   },
