@@ -435,6 +435,17 @@ export class Sound {
     this._synthTone('triangle', 440.0, 440.0, 1.8, 0.05, 1.62, this.busMusic);
   }
 
+  // Kept for the systems team's existing pickup calls: sound.pluck(880, 0.06)
+  // is now a real coin chime instead of the old placeholder string.
+  pluck(freq, gain = 0.08) {
+    if (!this.ctx) return;
+    const f = Math.max(140, Math.min(3200, freq || 880));
+    const g = Math.min(0.22, gain * 2.4);
+    this._synthTone('triangle', f, f, 0.40, g, 0, this.busSfx);
+    this._synthTone('sine', f * 2, f * 2, 0.26, g * 0.45, 0.008, this.busSfx);
+    if (Math.random() < 0.55) this._synthTone('sine', f * 3.01, f * 3.01, 0.18, g * 0.22, 0.016, this.busSfx);
+  }
+
   ui() {
     if (!this.ctx) return;
     this._play(pick(['ui1', 'ui2']), { gain: 0.35, rate: rnd(0.98, 1.06) });
