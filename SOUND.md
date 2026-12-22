@@ -111,3 +111,19 @@ Still missing on the gameplay side, and not something audio can infer:
 - `sound.windup('boss', ms)` and `sound.release('boss')` on the boss's own telegraph and hit. Its wind-up is currently announced by `growl`, which is a voice, not a warning.
 - `sound.windup('splitter', ms)` and `sound.release('splitter')` on the splitter's attack, if it gets one.
 - A third phase has no code to hook: the only stage change in the game is the single `enraged` flag at half health. `bossPhase(3)` exists and is measured, waiting for a second threshold.
+
+## The end of the run
+
+Three things now carry the last minute of a dungeon, and all three are measured on their own through an offline context.
+
+| Moment | Built from | Measured |
+|---|---|---|
+| The boss winds up | the room's low swell (38 to 96 Hz rising under it) added under the existing breath, plus a 34 to 52 Hz sine for the floor | peak -14.9 dB, centroid 197 to 7281 Hz, 37% of the energy under 400 Hz (was 23%, so it now has a body) |
+| The boss dies | its own voice dying, then the ground going out: 58 to 19 Hz sine, 44 to 16 Hz saw, falling stone, a heavy body at 0.35 s and a boom at 0.5 s, and a minor third held 4.2 s behind it | peak -4.8 dB, 1.58 s active, centroid 78 to 148 Hz, 99% under 400 Hz. That is 5.6 dB louder and 3.7x longer than any other creature death, which is the point: nothing else in the game should sound like the end of it |
+| Finishing the run | a hijaz cadence on the same pluck as the score, seven notes up to the octave, landing on a chord at 3.65 s, over a drone at the root | peak -11.0 dB, 2.65 s active, centroid 358 to 887 Hz rising. Bright where the death is low, so the ending does not sound like more fighting |
+
+When the ending plays, the score stops writing for nine seconds (`_quietUntil`) rather than being turned down, so the cadence is not fighting a melody that is still choosing notes underneath it.
+
+`victory()` is public. The game has no end-of-run state yet, so nothing calls it: what fires it today is the boss's death followed by a check, twice a second for six seconds, that no enemy is left standing. If enemies respawn in room three, that check never passes and the cue never plays. The moment the game grows a real cleared state, one line, `sound.victory()`, replaces the guess.
+
+Still not wired, and unchanged: the splitter's own attack has no wind-up, and there is no second boss threshold for `bossPhase(3)`.
