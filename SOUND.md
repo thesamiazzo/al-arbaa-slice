@@ -37,6 +37,30 @@ The three are separated by design, not by volume: about 1.7 octaves between the 
 
 The score is not a file. It is scheduled a fraction of a second ahead from a lookahead scheduler, and every part is chosen at play time: phrases are 3–7 notes from a random walk on the scale, with 2.6–7.5 s of silence between them; the chord centre moves every 46–78 s; the drum pattern only exists while enemies are alive. There is no bar to hear twice.
 
+## Telegraphs, and the boss's three phases
+
+Built and measured, **not yet wired**: no enemy in the game triggers these yet. They exist so each new behaviour sounds like itself the day it lands, and so the grammar is decided once instead of six times.
+
+One grammar for all of them: a wind-up **rises** and gets tighter, the release **falls** and lands. The player learns that once and it works for every enemy; the timbre is what says which one is about to hit. `sound.windup(kind, ms)` stretches to whatever telegraph length the behaviour actually gives it, `sound.release(kind)` fires the payoff, `sound.bossPhase(1|2|3)` marks the boss's stages.
+
+Measured on each sound rendered on its own through an offline context, then analysed: peak level, and the spectral centroid of the first third of the sound against the last third.
+
+| Telegraph | wind-up peak | centroid start → end | release peak | release centroid | reads as |
+|---|---|---|---|---|---|
+| shielder | -15.5 dB | 431 → 583 Hz | -11.3 dB | 188 Hz | plate turning, then a clang that does nothing |
+| charger | -14.2 dB | 89 → 126 Hz | -12.7 dB | 109 → 85 Hz | hooves speeding up, then the wall |
+| archer | -19.4 dB | 771 → 1742 Hz | -15.8 dB | 2975 → 2031 Hz | a string drawn, then the snap and the arrow leaving |
+| wraith bolt | -14.1 dB | 5925 → 6302 Hz | -10.2 dB | 3579 → 9946 Hz | cold charge, then the bolt away |
+| splitter | -17.0 dB | 918 → 1492 Hz | -12.6 dB | 348 Hz | something about to tear, then the tear and two small voices |
+| boss | -16.2 dB | 2003 → 8026 Hz | -12.7 dB | 112 Hz | the room itself winding up |
+| boss phase 1 | -12.2 dB | 111 → 179 Hz | | | low and heavy, the creature arriving |
+| boss phase 2 | -9.9 dB | 105 → 2406 Hz | | | the same creature out of tune, armour scraping |
+| boss phase 3 | -8.0 dB | 941 → 6125 Hz | | | a high cluster over a heartbeat, the most pressure in the game |
+
+Every wind-up rises, and every release is 1.5–7 dB louder than its wind-up, so the payoff is never quieter than the warning. No two end anywhere near each other: 126 Hz for the charger, 583 for the shielder, 1492 for the splitter, 1742 for the archer, 6302 for the bolt, 8026 for the boss.
+
+What I could not do: hear any of it. These are the numbers the design is held to, not a substitute for listening. If one sounds wrong in the hand, the fix is a gain or a filter, not a rebuild.
+
 ## Mix
 
 Master → compressor → out at 0.9. Buses: effects 0.85, music 0.62, ambience 0.42. One generated convolution reverb (2.6 s, no download) with sends from every bus, so the room is the same room for a footstep and for the score. Measured on the built page: film bed about 0.05 RMS, combat plus effects about 0.20 RMS, muted 0.00.
@@ -51,6 +75,8 @@ New, for the systems team:
 - `levelUp()`, `boss()`, `ui()`, `door()`, `parry()`, `swell()`
 - `setMusicMode('menu' | 'explore' | 'combat' | 'boss' | 'cinematic' | 'victory' | 'off')`
 - `setIntensity(0 | 1 | 2)` — calm, combat, boss
+- `windup('shielder' | 'charger' | 'archer' | 'bolt' | 'splitter' | 'boss', ms)` and `release(same)` — the telegraph grammar above
+- `bossPhase(1 | 2 | 3)`
 - `stats()` — for the debug overlay
 
 Story beats, without touching gameplay code: `window.ArbaaStory.beat('firstKill' | 'clear' | 'lowHp' | 'death' | 'loot' | 'level' | 'boss')` or `window.ArbaaStory.line('any line', ms)`.
