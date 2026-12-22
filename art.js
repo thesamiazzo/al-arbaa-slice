@@ -874,7 +874,7 @@
       // no soldier's kit: hood, pauldrons, bracers, belt and knee guards off
       model.traverse(function (o) {
         if (!o.isMesh) return;
-        if (/Pauldron|Bracer|Belts|KneePads|Hood/.test(o.name)) o.visible = false;
+        if (/Pauldron|Bracer|Belts|KneePads/.test(o.name)) o.visible = false;
         if (/Boots/.test(o.name) && o.material) {
           o.material.color.setHex(0x24291f); o.material.metalness = 0; o.material.roughness = 0.95;
         }
@@ -927,7 +927,7 @@
     // darker, colder skin for all enemies
     model.traverse(function (o) {
       if (o.isMesh && o.material && /SuperHero_Male|Arms_Elf|Face/.test(o.name)) {
-        o.material.color.setHex(variantKey === 'wraith' ? 0x8fa6b8 : 0x6f7660);
+        o.material.color.setHex(variantKey === 'wraith' ? 0x8fa6b8 : 0x565d47);
         o.material.metalness = 0; o.material.roughness = 0.75;
       }
     });
