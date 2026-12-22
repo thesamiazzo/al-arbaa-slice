@@ -934,7 +934,7 @@
     // darker, colder skin for all enemies
     model.traverse(function (o) {
       if (o.isMesh && o.material && /SuperHero_Male|Arms_Elf|Face/.test(o.name)) {
-        o.material.color.setHex(variantKey === 'wraith' ? 0x8fa6b8 : 0x565d47);
+        o.material.color.setHex(variantKey === 'wraith' ? 0x4e5a68 : 0x565d47);
         o.material.metalness = 0; o.material.roughness = 0.75;
       }
     });
