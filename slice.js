@@ -4,10 +4,28 @@ import { clone as skClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { buildDungeon } from './dungeon.js';
 import { Sound } from './audio.js';
 import { Cinema } from './cinema.js';
+import { installSystems } from './systems.js';
 import { createUI } from './ui.js';
 import { loadGLB, buildClips, makeSpear, makeHelmet, makeSword } from './characters.js';
 import { KNIGHT_B64, BRUTE_B64 } from './assets.js';
 import { clamp, damp } from './util.js';
+
+
+// A skinned mesh with no usable skin attributes makes three's frustum culling
+// throw while computing a bounding sphere, which kills the frame. Fall back to a
+// coarse sphere instead of letting one bad mesh stop the render.
+{
+  const _cbs = THREE.SkinnedMesh.prototype.computeBoundingSphere;
+  THREE.SkinnedMesh.prototype.computeBoundingSphere = function () {
+    try {
+      _cbs.call(this);
+    } catch (e) {
+      if (!this.geometry.boundingSphere) {
+        this.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 3);
+      }
+    }
+  };
+}
 
 const MODEL_FACING = 0;
 const app = document.getElementById('app');
@@ -43,17 +61,20 @@ const scene = new THREE.Scene();
 }
 const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 200);
 
+window.__scene = scene; window.__camera = camera;
 const sound = new Sound();
 const ui = createUI(app, { heroName: 'الفارس الذهبي', monsterName: 'غول الكهف', hint: 'حرّك بالعصا · اضغط اهجم' });
 
 let dungeon = null;
+let systems = null;
+let heroGltf = null, heroTemplate = null, clipsRef = null;
 let hero = null;
 const enemies = [];
 let started = false;
 
 // ---------------- camera distance setting (pinch / wheel / +-)
-const CAM_KEY = 'arbaa3d.isoDist';
-const CAM_MIN = 7, CAM_MAX = 24, CAM_DEFAULT = 11;
+const CAM_KEY = 'arbaa.slice.isoDist';
+const CAM_MIN = 6, CAM_MAX = 24, CAM_DEFAULT = 8.5;
 function loadDist() {
   try {
     const v = parseFloat(localStorage.getItem(CAM_KEY));
@@ -198,6 +219,15 @@ function goldMaterial(src) {
 
 function darkMaterial(src) {
   const base = src && src.clone ? src.clone() : new THREE.MeshStandardMaterial();
+  const nm = (src && src.name) || '';
+  if (/Eye|Brow/i.test(nm)) {
+    base.color = new THREE.Color(0xff6a30);
+    base.emissive = new THREE.Color(0xb02a00);
+    base.emissiveIntensity = 1.5;
+    base.metalness = 0.0;
+    base.roughness = 0.45;
+    return base;
+  }
   base.color = new THREE.Color(0x2f3a44);
   base.metalness = 0.78;
   base.roughness = 0.42;
@@ -214,13 +244,13 @@ function setLoad(txt, pct) {
 }
 
 async function load() {
-  setLoad('بنبني الكهف…', 15);
-  dungeon = buildDungeon(scene, renderer);
+  setLoad('نبني الكهف…', 15);
+  dungeon = null; // rooms are built by the systems module: two rooms, corridor, door
   await new Promise((r) => setTimeout(r, 20));
 
-  setLoad('بنحمّل الفارس…', 45);
+  setLoad('نحمّل الفارس…', 45);
   const knightGltf = await loadGLB(KNIGHT_B64);
-  setLoad('بنركّب الحركات…', 75);
+  setLoad('نركّب الحركات…', 75);
   const clips = buildClips();
 
   const kRoot = new THREE.Group();
@@ -232,6 +262,10 @@ async function load() {
     }
   });
   kRoot.add(kModel);
+  // Enemies must be cloned from a model that art has NOT decorated: art mounts
+  // skinned props on the hero's bones, and a clone of those props has no
+  // skeleton of its own, which throws inside three's scene traverse.
+  heroTemplate = skClone(kModel);
   const kMixer = new THREE.AnimationMixer(kModel);
   const kActions = {};
   for (const n in clips) kActions[n] = kMixer.clipAction(clips[n]);
@@ -265,48 +299,35 @@ async function load() {
   scene.add(kRoot);
   hero = { root: kRoot, model: kModel, mixer: kMixer, actions: kActions, current: null, speed: 0, yaw: Math.PI, hp: 100, maxHp: 100, attacking: 0, attackHit: false, invuln: 0, stepDist: 0 };
 
-  // ---- enemies
-  const spots = [[-7, -6], [8, -8], [-9, 4], [6, 5]];
-  for (let i = 0; i < spots.length; i++) {
-    const eRoot = new THREE.Group();
-    const eModel = skClone(knightGltf.scene);
-    eModel.traverse((o) => {
-      if (o.isMesh) {
-        o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false;
-        o.material = darkMaterial(o.material);
-      }
-    });
-    const esw = eModel.getObjectByName('sword');
-    if (esw) esw.visible = false;
-    eRoot.add(eModel);
-    eRoot.scale.setScalar(1.3);
-    const eMixer = new THREE.AnimationMixer(eModel);
-    const eActions = {};
-    for (const n in clips) eActions[n] = eMixer.clipAction(clips[n]);
-    const [x, z] = spots[i];
-    eRoot.position.set(x, 0, z);
-    scene.add(eRoot);
-    enemies.push({
-      root: eRoot, model: eModel, mixer: eMixer, actions: eActions, current: null,
-      hp: 60, maxHp: 60, yaw: 0, cooldown: 1 + i * 0.4, dead: 0, respawn: 0, home: new THREE.Vector3(x, 0, z),
-      attacking: 0, attackHit: false,
-    });
-  }
+  heroGltf = knightGltf;
+  clipsRef = clips;
+  // ---- enemies are spawned per room by the systems module
+  systems = installSystems({
+    scene, renderer, camera, hero, enemies, ui, sound, buildDungeon,
+    spawnEnemy, fadeTo, burst, camYaw: () => CAM_YAW,
+  });
+  dungeon = systems.dungeon;
+  relaxSkinned(scene);
 
-  setLoad('جاهز', 100);
-  const btn = document.getElementById('start');
-  btn.classList.add('ready');
-  btn.addEventListener('click', begin, { once: true });
-  btn.addEventListener('touchstart', begin, { once: true, passive: true });
   window.__ready = true;
+  if (window.__art && window.__art.boot) window.__art.boot();
+  relaxSkinned(scene);
+  // opening film: it drives the camera and holds the enemies until it ends.
+  // Test and debug URLs skip it, otherwise it keeps the camera and the gameplay
+  // camera never takes over.
+  const qs = new URLSearchParams(location.search);
+  if (qs.has('auto') || qs.has('nointro')) {
+    if (Cinema.attached && Cinema._finish) Cinema._finish(true);
+  } else {
+    Cinema.attach({ camera, hero, enemies, sound, onFinish: begin });
+  }
   window.__hero = hero;
   window.__enemies = enemies;
-  // opening film: it drives the camera and holds the enemies until it ends
-  Cinema.attach({ camera, hero, enemies, sound, onFinish: begin });
   if (new URLSearchParams(location.search).has('auto')) begin();
 }
 
 function begin() {
+  if (systems) systems.onStart();
   if (started) return;
   started = true;
   try { sound.init(); } catch (e) {}
@@ -316,9 +337,17 @@ function begin() {
   ui.onMute(() => sound.setMuted(!sound.muted));
 }
 
+
+// Skinned props mounted by art.js carry no bounding sphere of their own, and the
+// renderer's culling path tries to build one from bone data, which throws. Turn
+// culling off for every skinned mesh once the scene is assembled.
+function relaxSkinned(root) {
+  root.traverse((o) => { if (o.isSkinnedMesh) o.frustumCulled = false; });
+}
+
 // ---------------- combat
 function heroAttack() {
-  if (!hero || hero.attacking > 0) return;
+  if (!hero || hero.attacking > 0 || (systems && !systems.canAttack())) return;
   hero.attacking = 0.8;
   hero.attackHit = false;
   fadeTo(hero, 'Sword_Attack', { loop: false, fade: 0.08, speed: 1.7, clampEnd: true });
@@ -341,6 +370,9 @@ function damageEnemy(e, dmg) {
     fadeTo(e, 'Death01', { loop: false, fade: 0.1, speed: 1, clampEnd: true });
     sound.death();
     burst(at, 30, 0x9a6bff, 4.5);
+    if (systems) systems.onEnemyKilled(e);
+  } else if (systems) {
+    systems.onEnemyHit(e, dmg);
   } else {
     fadeTo(e, 'Hit_Chest', { loop: false, fade: 0.06, speed: 1.6, clampEnd: true });
     e.stun = 0.35;
@@ -349,14 +381,47 @@ function damageEnemy(e, dmg) {
 
 function damageHero(dmg) {
   if (!hero || hero.invuln > 0) return;
+  if (systems) dmg = systems.mitigate(dmg);
   hero.hp = Math.max(0, hero.hp - dmg);
+  if (systems) systems.onHeroHit();
   hero.invuln = 0.7;
   shake = Math.min(0.6, shake + 0.35);
   sound.hurt();
   ui.damage(window.innerWidth / 2, window.innerHeight * 0.58, `-${dmg}`, 'hurt');
   document.body.classList.add('flash');
   setTimeout(() => document.body.classList.remove('flash'), 150);
-  if (hero.hp <= 0) { hero.hp = hero.maxHp; hero.root.position.set(0, 0, 0); hero.invuln = 2.5; }
+  if (hero.hp <= 0) { hero.hp = hero.maxHp; hero.root.position.set(0, 0, systems && systems.room === 1 ? 17 : 0); hero.invuln = 2.5; }
+}
+
+
+// enemy factory: same body, same clips, tinted dark. Rooms are assigned by the
+// systems module, which owns spawning and per-room stats.
+function spawnEnemy(x, z, room, cfg) {
+  if (!heroTemplate || !clipsRef) return null;
+  const eRoot = new THREE.Group();
+  const eModel = skClone(heroTemplate);
+  eModel.traverse((o) => {
+    if (o.isMesh) {
+      o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false;
+      o.material = darkMaterial(o.material);
+    }
+  });
+  const esw = eModel.getObjectByName('sword');
+  if (esw) esw.visible = false;
+  eRoot.add(eModel);
+  eRoot.scale.setScalar(1.3);
+  const eMixer = new THREE.AnimationMixer(eModel);
+  const eActions = {};
+  for (const n in clipsRef) eActions[n] = eMixer.clipAction(clipsRef[n]);
+  eRoot.position.set(x, 0, z);
+  scene.add(eRoot);
+  const e = {
+    root: eRoot, model: eModel, mixer: eMixer, actions: eActions, current: null,
+    hp: cfg.hp, maxHp: cfg.hp, yaw: 0, cooldown: 1 + Math.random() * 1.4, dead: 0, respawn: 0,
+    home: new THREE.Vector3(x, 0, z), attacking: 0, attackHit: false, stun: 0, room, cfg,
+  };
+  enemies.push(e);
+  return e;
 }
 
 // ---------------- loop
@@ -365,13 +430,15 @@ const camPos = new THREE.Vector3(0, 14, 20);
 const camTarget = new THREE.Vector3(0, 1, 6);
 let fps = 60, fpsFrames = 0, fpsTime = 0, lastFrame = performance.now();
 const AUTO_QUALITY = !new URLSearchParams(location.search).has('shot');
-let quality = 2, lowFor = 0;
+let quality = 2, lowFor = 0, highFor = 0;
+const bootAt = performance.now();
 
 function tick() {
   renderer.info.reset();
   const rawReal = Math.max(0.0001, (performance.now() - lastFrame) / 1000);
   lastFrame = performance.now();
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const dt0 = Math.min(clock.getDelta(), 0.05);
+  const dt = systems && systems.paused ? 0 : dt0;
   const t = clock.elapsedTime;
   const st = ui.state;
 
@@ -398,7 +465,7 @@ function tick() {
     if (hero.speed > 0.02) {
       hero.root.position.addScaledVector(dir, hero.speed * dt);
       const p = hero.root.position;
-      p.x = clamp(p.x, -20, 20); p.z = clamp(p.z, -20, 20);
+      if (systems) systems.clampHero(p); else { p.x = clamp(p.x, -20, 20); p.z = clamp(p.z, -20, 20); }
       hero.stepDist += hero.speed * dt;
       if (hero.stepDist > 1.1) { hero.stepDist = 0; sound.footstep(false); }
     }
@@ -411,7 +478,7 @@ function tick() {
           const d = new THREE.Vector3().subVectors(e.root.position, hero.root.position);
           const dist = d.length();
           const facing = new THREE.Vector3(Math.sin(hero.yaw), 0, Math.cos(hero.yaw));
-          if (dist < 3.2 && d.normalize().dot(facing) > 0.2) damageEnemy(e, 16 + Math.floor(Math.random() * 8));
+          if (dist < 3.2 && d.normalize().dot(facing) > 0.2) damageEnemy(e, systems ? systems.heroDamage() : 16 + Math.floor(Math.random() * 8));
         }
       }
       if (hero.attacking <= 0) { hero.current = null; hero.attacking = 0; }
@@ -427,6 +494,11 @@ function tick() {
 
   // ---------------- enemies
   for (const e of enemies) {
+    if (systems && e.room !== undefined && e.room !== systems.room) {
+      e.root.visible = false;
+      continue;
+    }
+    if (e.dead <= 0) e.root.visible = true;
     if (e.dead > 0) {
       e.dead -= dt;
       e.mixer.update(dt * 0.9);
@@ -450,11 +522,11 @@ function tick() {
       e.attacking -= dt;
       if (!e.attackHit && e.attacking < 0.35) {
         e.attackHit = true;
-        if (dist < 2.6) damageHero(7 + Math.floor(Math.random() * 5));
+        if (dist < 2.6) damageHero(e.cfg ? e.cfg.dmgMin + Math.floor(Math.random() * (e.cfg.dmgMax - e.cfg.dmgMin + 1)) : 7 + Math.floor(Math.random() * 5));
       }
       if (e.attacking <= 0) e.current = null;
     } else if (dist < 9 && dist > 2.0) {
-      e.root.position.addScaledVector(new THREE.Vector3(Math.sin(e.yaw), 0, Math.cos(e.yaw)), 2.2 * dt);
+      e.root.position.addScaledVector(new THREE.Vector3(Math.sin(e.yaw), 0, Math.cos(e.yaw)), (e.cfg ? e.cfg.speed : 2.2) * dt);
       if (e.current !== e.actions['Walk_Loop']) fadeTo(e, 'Walk_Loop', { fade: 0.2, speed: 1.2 });
     } else if (dist <= 2.2) {
       if (e.cooldown <= 0) {
@@ -482,7 +554,8 @@ function tick() {
   }
 
   // ---------------- isometric camera
-  if (Cinema.camera(dt)) {
+  window.__camMode = Cinema.camera(dt) ? 'cine' : 'game';
+  if (window.__camMode === 'cine') {
     // the opening film owns the camera
   } else if (hero) {
     camDistNow = damp(camDistNow, camDist, 4, dt);
@@ -496,9 +569,10 @@ function tick() {
     camPos.x = damp(camPos.x, want.x, 6, dt);
     camPos.y = damp(camPos.y, want.y, 6, dt);
     camPos.z = damp(camPos.z, want.z, 6, dt);
-    camTarget.x = damp(camTarget.x, hero.root.position.x, 8, dt);
-    camTarget.y = damp(camTarget.y, 1.1, 8, dt);
-    camTarget.z = damp(camTarget.z, hero.root.position.z, 8, dt);
+    const lead = 1.9;
+    camTarget.x = damp(camTarget.x, hero.root.position.x - Math.sin(CAM_YAW) * lead, 8, dt);
+    camTarget.y = damp(camTarget.y, 1.5, 8, dt);
+    camTarget.z = damp(camTarget.z, hero.root.position.z - Math.cos(CAM_YAW) * lead, 8, dt);
     camera.position.copy(camPos);
     if (shake > 0.001) {
       camera.position.x += (Math.random() - 0.5) * shake * 0.6;
@@ -514,6 +588,7 @@ function tick() {
   }
 
   updateSparks(dt);
+  if (systems) systems.update(dt);
   if (dungeon) dungeon.update(dt, t);
   if (started) sound.tick();
   renderer.render(scene, camera);
@@ -525,11 +600,18 @@ function tick() {
     fpsFrames = 0; fpsTime = 0;
     ui.setFps(fps);
     window.__perf = { fps, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, quality, bytes: performance.getEntriesByType('resource').reduce((a, r) => a + (r.transferSize || 0), 0) + (performance.getEntriesByType('navigation')[0]?.transferSize || 0) };
-    if (AUTO_QUALITY && fps < 40 && quality > 0) lowFor += 0.5; else lowFor = 0;
+    const warm = performance.now() - bootAt > 4000;
+    if (AUTO_QUALITY && warm && fps < 40 && quality > 0) lowFor += 0.5; else lowFor = 0;
+    if (AUTO_QUALITY && warm && fps > 55 && quality < 2) highFor += 0.5; else highFor = 0;
     if (lowFor >= 2 && quality > 0) {
       lowFor = 0; quality--;
       if (quality === 1) renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
       else { renderer.setPixelRatio(1); renderer.shadowMap.enabled = false; }
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    } else if (highFor >= 4 && quality < 2) {
+      highFor = 0; quality++;
+      if (quality === 1) renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+      else { renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2)); renderer.shadowMap.enabled = true; }
       renderer.setSize(window.innerWidth, window.innerHeight);
     }
   }
@@ -567,7 +649,7 @@ window.__shot = (o = {}) => {
   camDistNow = camDist;
   const h = Math.sin(CAM_PITCH) * camDistNow, r = Math.cos(CAM_PITCH) * camDistNow;
   camPos.set(hero.root.position.x + Math.sin(CAM_YAW) * r, h, hero.root.position.z + Math.cos(CAM_YAW) * r);
-  camTarget.set(hero.root.position.x, 1.1, hero.root.position.z);
+  camTarget.set(hero.root.position.x - Math.sin(CAM_YAW) * 1.9, 1.5, hero.root.position.z - Math.cos(CAM_YAW) * 1.9);
   camera.position.copy(camPos);
   camera.lookAt(camTarget);
   if (o.sparks && o.sparkAt) burst(new THREE.Vector3(o.sparkAt[0], o.sparkAt[1], o.sparkAt[2]), 22, 0xffd479, 5);
@@ -580,5 +662,5 @@ window.__shot = (o = {}) => {
 renderer.setAnimationLoop(tick);
 load().catch((e) => {
   console.error(e);
-  setLoad('حصل خطأ في التحميل', 100);
+  setLoad('تعذّر التحميل', 100);
 });
