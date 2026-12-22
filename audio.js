@@ -340,32 +340,145 @@ export class Sound {
     this._synthTone('sine', 70, 44, 0.3, 0.22, 0.02);
   }
 
-  growl() {
-    if (!this.ctx) return;
-    const ok = this._play(pick(['growl1', 'growl2', 'growl3']), { gain: 0.55, rate: rnd(0.82, 0.98), pan: rnd(-0.4, 0.4) });
-    if (!ok) {
-      const t = this.ctx.currentTime;
-      const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 62;
-      const lfo = this.ctx.createOscillator(); lfo.frequency.value = 17;
-      const lg = this.ctx.createGain(); lg.gain.value = 22;
-      lfo.connect(lg).connect(o.frequency);
-      const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 420;
-      const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.2, t + 0.06);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
-      o.connect(f).connect(g).connect(this.busSfx); g.connect(this.sendSfx);
-      o.start(t); lfo.start(t); o.stop(t + 0.7); lfo.stop(t + 0.7);
-    }
+  // ------------------------------------------------------------ creature voice
+  // Three creatures, three voices, all synthesised. Nothing downloaded, nothing
+  // that sounds like the same animal with the pitch moved.
+  //   ghoul  — wet, mid, hungry. A rasped breath with a body under it.
+  //   brute  — big and low. Chest, not throat: sub thump and a falling growl.
+  //   wraith — no low end at all. Cold air and two gliding tones in the dark.
+  _voiceFor(e) {
+    if (!e) return 'ghoul';
+    if (typeof e === 'string') return e;
+    const k = e.variant || e.kind;
+    if (k === 'brute' || k === 'wraith' || k === 'ghoul') return k;
+    // art.js dresses enemies by index: ['ghoul','ghoul','brute','wraith']
+    const list = (typeof window !== 'undefined' && window.__enemies) || [];
+    const i = list.indexOf(e);
+    return ['ghoul', 'ghoul', 'brute', 'wraith'][(i < 0 ? 0 : i) % 4];
   }
 
-  death() {
+  _breath(dur, type, freq, q, gain, delay) {
+    const ctx = this.ctx, t = ctx.currentTime + (delay || 0);
+    const s = ctx.createBufferSource();
+    s.buffer = this.noise; s.loop = true;
+    s.playbackRate.value = rnd(0.85, 1.15);
+    const f = ctx.createBiquadFilter();
+    f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + Math.min(0.12, dur * 0.3));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f).connect(g).connect(this.busSfx);
+    g.connect(this.sendSfx);
+    s.start(t); s.stop(t + dur + 0.05);
+    return { f, g, t };
+  }
+
+  _ghoulVoice(dying) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const dur = dying ? 0.85 : 0.55;
+    // the wet rasp: two narrow bands, the second answering the first
+    const a = this._breath(dur, 'bandpass', rnd(480, 640), 7, 0.32);
+    const wob = ctx.createOscillator(); wob.frequency.value = rnd(11, 17);
+    const wg = ctx.createGain(); wg.gain.value = 90;
+    wob.connect(wg).connect(a.f.frequency); wob.start(t); wob.stop(t + dur + 0.1);
+    this._breath(dur * 0.8, 'bandpass', rnd(1150, 1500), 9, 0.13, 0.05);
+    // the throat under it
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(rnd(100, 118), t);
+    o.frequency.exponentialRampToValueAtTime(dying ? 44 : 74, t + dur);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.26, t + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(lp).connect(g).connect(this.busSfx); g.connect(this.sendSfx);
+    o.start(t); o.stop(t + dur + 0.05);
+    if (dying) this._play('boom1', { gain: 0.5, rate: 0.9, delay: 0.45 });
+  }
+
+  _bruteVoice(dying) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const dur = dying ? 1.1 : 0.8;
+    // sub thump first: you feel the brute before you hear it
+    this._synthTone('sine', 84, 36, 0.3, 0.26, 0, this.busSfx);
+    // two detuned saws, low and falling, through a chest filter
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(340, t);
+    lp.frequency.exponentialRampToValueAtTime(160, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.3, t + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    lp.connect(g).connect(this.busSfx); g.connect(this.sendSfx);
+    for (const f0 of [58, 61.5]) {
+      const o = ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(dying ? 30 : 42, t + dur);
+      o.connect(lp); o.start(t); o.stop(t + dur + 0.05);
+    }
+    // a short breath so it is not pure tone
+    this._breath(dur * 0.7, 'bandpass', 240, 2.4, 0.06);
+    if (dying) this._play('boom1', { gain: 0.7, rate: 0.8, delay: 0.55 });
+  }
+
+  _wraithVoice(dying) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const dur = dying ? 1.9 : 1.25;
+    // cold air: high noise, no body at all
+    const air = this._breath(dur, 'highpass', 2300, 0.9, 0.17);
+    // two tones gliding down, slightly out of tune with each other
+    for (const [f0, f1, gn] of [[940, dying ? 360 : 540, 0.12], [1410, dying ? 500 : 700, 0.075]]) {
+      const o = ctx.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.9);
+      const vib = ctx.createOscillator(); vib.frequency.value = rnd(5, 7);
+      const vg = ctx.createGain(); vg.gain.value = f0 * 0.012;
+      vib.connect(vg).connect(o.frequency);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gn, t + 0.18);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(this.busSfx);
+      g.connect(this.sendSfx);
+      g.connect(this.rev);
+      o.start(t); vib.start(t); o.stop(t + dur + 0.05); vib.stop(t + dur + 0.05);
+    }
+    // a wraith does not fall to the floor, it thins out
+    if (dying) this._breath(1.4, 'highpass', 3200, 0.8, 0.1, 0.35);
+  }
+
+  // growl()/death() are called with no argument by the game loop, so when we
+  // are not handed the enemy we take the one the sound belongs to: for a death,
+  // the one that just died nearest the hero; for a growl, the one attacking.
+  _guessVoice(what) {
+    const list = (typeof window !== 'undefined' && window.__enemies) || [];
+    const hero = (typeof window !== 'undefined' && window.__hero) || null;
+    let best = null, bestD = 1e9;
+    for (const e of list) {
+      if (!e || !e.root) continue;
+      if (what === 'death' ? !(e.dead > 0) : e.dead > 0) continue;
+      if (what === 'growl' && e.attacking > 0) { best = e; bestD = -1; break; }
+      const d = hero ? e.root.position.distanceTo(hero.root.position) : 0;
+      if (d < bestD) { bestD = d; best = e; }
+    }
+    return best ? this._voiceFor(best) : 'ghoul';
+  }
+
+  growl(e) {
     if (!this.ctx) return;
-    const ok = this._play(pick(['growl2', 'growl3']), { gain: 0.7, rate: rnd(0.7, 0.8) });
-    if (!ok) this._synthTone('sawtooth', 140, 38, 0.9, 0.18);
-    // the body hitting the floor
-    this._play('boom1', { gain: 0.7, rate: 0.85, delay: 0.34 });
-    this._synthTone('sine', 90, 40, 0.5, 0.16, 0.34);
+    const kind = e ? this._voiceFor(e) : this._guessVoice('growl');
+    if (kind === 'wraith') return this._wraithVoice(false);
+    if (kind === 'brute') return this._bruteVoice(false);
+    return this._ghoulVoice(false);
+  }
+
+  death(e) {
+    if (!this.ctx) return;
+    const kind = e ? this._voiceFor(e) : this._guessVoice('death');
+    if (kind === 'wraith') return this._wraithVoice(true);
+    if (kind === 'brute') return this._bruteVoice(true);
+    return this._ghoulVoice(true);
   }
 
   loot(tier) {
@@ -433,6 +546,17 @@ export class Sound {
     this._synthTone('sine', 62, 41, 2.2, 0.24, 1.35, this.busMusic);
     this._synthTone('triangle', 293.66, 293.66, 1.6, 0.07, 1.5, this.busMusic);
     this._synthTone('triangle', 440.0, 440.0, 1.8, 0.05, 1.62, this.busMusic);
+  }
+
+  // Kept for the systems team's existing pickup calls: sound.pluck(880, 0.06)
+  // is now a real coin chime instead of the old placeholder string.
+  pluck(freq, gain = 0.08) {
+    if (!this.ctx) return;
+    const f = Math.max(140, Math.min(3200, freq || 880));
+    const g = Math.min(0.22, gain * 2.4);
+    this._synthTone('triangle', f, f, 0.40, g, 0, this.busSfx);
+    this._synthTone('sine', f * 2, f * 2, 0.26, g * 0.45, 0.008, this.busSfx);
+    if (Math.random() < 0.55) this._synthTone('sine', f * 3.01, f * 3.01, 0.18, g * 0.22, 0.016, this.busSfx);
   }
 
   ui() {
