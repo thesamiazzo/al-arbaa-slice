@@ -358,9 +358,11 @@ export class Sound {
   _voiceFor(e) {
     if (!e) return 'ghoul';
     if (typeof e === 'string') return e;
-    const k = e.variant || e.kind;
-    if (k === 'brute' || k === 'wraith' || k === 'ghoul') return k;
-    // art.js dresses enemies by index: ['ghoul','ghoul','brute','wraith']
+    const k = (e.cfg && e.cfg.kind) || e.variant || e.kind;
+    // the behaviour kind decides the voice when the game gives us one
+    const byKind = { bolt: 'wraith', wraith: 'wraith', charger: 'brute', shielder: 'brute', archer: 'ghoul', ghoul: 'ghoul', brute: 'brute', splitter: 'ghoul', boss: 'brute' };
+    if (k && byKind[k]) return byKind[k];
+    // no kind: art.js dresses enemies by index: ['ghoul','ghoul','brute','wraith']
     const list = (typeof window !== 'undefined' && window.__enemies) || [];
     const i = list.indexOf(e);
     return ['ghoul', 'ghoul', 'brute', 'wraith'][(i < 0 ? 0 : i) % 4];
