@@ -292,8 +292,10 @@ async function load() {
   kActions['Idle_Loop'].stop();
   kMixer.update(0);
 
-  const torch = new THREE.PointLight(0xffcf8a, 12, 14, 2);
-  torch.position.set(0, 1.9, 0);
+  // carried light: low and behind the hero, so it lights the floor and the wall
+  // instead of blowing out the helmet from directly above the head
+  const torch = new THREE.PointLight(0xffc078, 9, 13, 2);
+  torch.position.set(0.18, 1.05, -0.42);
   kRoot.add(torch);
   kRoot.position.set(0, 0, 0);
   scene.add(kRoot);

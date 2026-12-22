@@ -124,7 +124,7 @@ export function buildDungeon(scene, renderer) {
   const braziers = [];
   const glowTex = glowTexture();
   const bowlMat = new THREE.MeshStandardMaterial({ color: 0x6b5a44, roughness: 0.55, metalness: 0.45 });
-  for (const [x, z] of [[-4.7, -4.5], [4.7, -4.5], [-4.7, 4.5], [4.7, 4.5]]) {
+  for (const [x, z] of [[-5.4, -5.4], [5.4, -5.4], [-5.4, 5.4], [5.4, 5.4]]) {
     const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.26, 0.34, 14), bowlMat);
     bowl.position.set(x, 1.15, z);
     bowl.castShadow = true;
@@ -140,7 +140,7 @@ export function buildDungeon(scene, renderer) {
     flame.position.set(x, 1.62, z);
     group.add(flame);
     const glow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.85,
+      map: glowTex, color: 0xff9a3c, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.55,
     }));
     glow.position.set(x, 1.7, z);
     glow.scale.setScalar(2.2);

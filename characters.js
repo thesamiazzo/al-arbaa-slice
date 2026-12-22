@@ -174,7 +174,7 @@ export function attachSpear(model, spear) {
 
 // A simple knight's helm, built from primitives, parented to the head bone.
 export function makeHelmet() {
-  const steel = new THREE.MeshStandardMaterial({ color: 0xb9c2c9, roughness: 0.28, metalness: 1.0 });
+  const steel = new THREE.MeshStandardMaterial({ color: 0x8e979e, roughness: 0.38, metalness: 0.85 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x2a2f33, roughness: 0.6, metalness: 0.6 });
   const gold = new THREE.MeshStandardMaterial({ color: 0xe8c46a, roughness: 0.3, metalness: 1.0 });
   const g = new THREE.Group();
