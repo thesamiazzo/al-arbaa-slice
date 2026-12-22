@@ -848,6 +848,22 @@
       var rp = boneModelPos(handR), lp = boneModelPos(handL);
       if (handR) mount(handR, claws.clone(), [rp.x, rp.y, rp.z], [0, 0, 0]);
       if (handL) mount(handL, claws.clone(), [lp.x, lp.y, lp.z], [0, 0, 0]);
+      // Shoulder plates and bracers: a ghoul made of bare pale skin reads as an
+      // unfinished mannequin next to the brute. Give it forged scrap armour.
+      var gsh = new K.Group();
+      [1, -1].forEach(function (s2) {
+        var pl = part(sph(0.13, 9), mat(def, 'metalDark'));
+        pl.position.set(s2 * 0.30, 0, 0); pl.scale.set(1.2, 0.8, 1.05); gsh.add(pl);
+        var sp3 = part(cone(0.04, 0.17, 6), mat(def, 'trim'));
+        sp3.position.set(s2 * 0.32, 0.13, 0); sp3.rotation.z = s2 * -0.3; gsh.add(sp3);
+      });
+      if (spine) mount(spine, gsh, [0, 1.42, 0], [0, 0, 0]);
+      ['lowerarm_l', 'lowerarm_r'].forEach(function (n) {
+        var b = model.getObjectByName(n); if (!b) return;
+        var bp = boneModelPos(b);
+        var br = part(cyl(0.052, 0.062, 0.19, 8), mat(def, 'metal'));
+        mount(b, br, [bp.x, bp.y, bp.z], [0, 0, 0]);
+      });
       var sp2 = boneModelPos(spine);
       var spikes = new K.Group();
       for (var i = 0; i < 4; i++) {
@@ -911,7 +927,7 @@
     // darker, colder skin for all enemies
     model.traverse(function (o) {
       if (o.isMesh && o.material && /SuperHero_Male|Arms_Elf|Face/.test(o.name)) {
-        o.material.color.setHex(variantKey === 'wraith' ? 0x8fa6b8 : 0x9aa88c);
+        o.material.color.setHex(variantKey === 'wraith' ? 0x8fa6b8 : 0x6f7660);
         o.material.metalness = 0; o.material.roughness = 0.75;
       }
     });
