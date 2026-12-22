@@ -1,254 +1,664 @@
-// All sound is synthesised at runtime with the Web Audio API: no audio files,
-// nothing to license, nothing to download.
+// Al-Arbaa — sound.  Owner: audio/cinematics team.
+//
+// Two jobs: play the physical sounds of the world from one downloaded sprite,
+// and run the score. Everything here is either a CC0 recording (see LICENCES.md)
+// or synthesised on the fly, so the whole audio payload is one 84 KB request.
+//
+// Public surface (kept compatible with the placeholder synth it replaces, so
+// slice.js only has to swap the import):
+//   init()            first user gesture
+//   tick()            once per frame
+//   setMuted(b)       mute everything
+//   footstep(run)     stride on stone
+//   strike()          sword swing through air
+//   hit()             sword meets enemy
+//   hurt()            the player takes a hit
+//   growl()           enemy winds up
+//   death()           enemy dies
+//   loot(tier)        'common' | 'rare' | 'epic'
+//   levelUp()  boss()  ui()  door()  parry()
+//   setIntensity(v)   0 = calm, 1 = combat, 2 = boss
+//   setMusicMode(m)   'menu' | 'explore' | 'combat' | 'boss' | 'victory' | 'off'
+//   stats()           for the debug overlay
+
+const SR_LOAD_TIMEOUT = 12000;
+
+// name, sprite offset (s), length (s) — generated from the sprite build.
+const SFX = {
+  step1: { off: 0.000, dur: 0.300 },
+  step2: { off: 0.420, dur: 0.300 },
+  step3: { off: 0.840, dur: 0.300 },
+  step4: { off: 1.260, dur: 0.300 },
+  step5: { off: 1.680, dur: 0.300 },
+  step6: { off: 2.100, dur: 0.300 },
+  swing1: { off: 2.520, dur: 0.125 },
+  swing2: { off: 2.765, dur: 0.140 },
+  swing3: { off: 3.025, dur: 0.123 },
+  swing4: { off: 3.268, dur: 0.068 },
+  hit1: { off: 3.457, dur: 0.360 },
+  hit2: { off: 3.937, dur: 0.358 },
+  hit3: { off: 4.415, dur: 0.330 },
+  flesh1: { off: 4.864, dur: 0.400 },
+  heavy1: { off: 5.384, dur: 0.450 },
+  heavy2: { off: 5.954, dur: 0.338 },
+  boom1: { off: 6.412, dur: 0.488 },
+  steel1: { off: 7.021, dur: 0.305 },
+  steel2: { off: 7.446, dur: 0.443 },
+  armor1: { off: 8.009, dur: 0.314 },
+  cloth1: { off: 8.443, dur: 0.251 },
+  coin1: { off: 8.814, dur: 0.548 },
+  coin2: { off: 9.482, dur: 0.550 },
+  gem1: { off: 10.152, dur: 0.115 },
+  growl1: { off: 10.387, dur: 0.330 },
+  growl2: { off: 10.837, dur: 0.450 },
+  growl3: { off: 11.407, dur: 0.310 },
+  ui1: { off: 11.837, dur: 0.121 },
+  ui2: { off: 12.079, dur: 0.199 },
+  door1: { off: 12.397, dur: 0.802 }
+};
+
+const SCALE_HIJAZ = [0, 1, 4, 5, 7, 8, 10];      // D Eb F# G A Bb C
+const SCALE_NAHAWAND = [0, 2, 3, 5, 7, 8, 10];   // D E F G A Bb C — softer, for menu
+const ROOTS = [146.83, 174.61, 220.0, 196.0];    // D3  F3  A3  G3
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = (arr) => arr[(Math.random() * arr.length) | 0];
+
 export class Sound {
   constructor() {
     this.ctx = null;
     this.muted = false;
-    this.nextPad = 0;
-    this.nextPluck = 0;
-    this.nextBird = 0;
-    this.chordIndex = 0;
+    this.ready = false;
+    this.intensity = 0;
+    this.mode = 'explore';
+    this.buf = null;          // the sfx sprite
+    this.loading = null;
+    this.voices = 0;
+    this.lastStep = 0;
+    this.stepIdx = 0;
+    // score state
+    this.s = {
+      nextBeat: 0, beat: 0, bar: 0, root: 0, sectionUntil: 0,
+      nextPhrase: 0, nextDrum: 0, nextDrip: 0, nextCrackle: 0, nextMoan: 0,
+      lastPluck: 0, mood: 0
+    };
   }
 
+  // ---------------------------------------------------------------- setup
   init() {
-    if (this.ctx) return;
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      return;
+    }
     const AC = window.AudioContext || window.webkitAudioContext;
-    const ctx = new AC();
+    if (!AC) return;
+    let ctx;
+    try { ctx = new AC({ latencyHint: 'interactive' }); } catch (e) { ctx = new AC(); }
     this.ctx = ctx;
+    const now = ctx.currentTime;
+
+    // master → soft limiter → out
     this.master = ctx.createGain();
     this.master.gain.value = 0;
     this.comp = ctx.createDynamicsCompressor();
-    this.comp.threshold.value = -18;
-    this.comp.ratio.value = 6;
+    this.comp.threshold.value = -14;
+    this.comp.knee.value = 24;
+    this.comp.ratio.value = 8;
+    this.comp.attack.value = 0.004;
+    this.comp.release.value = 0.22;
     this.master.connect(this.comp).connect(ctx.destination);
+    this.master.gain.linearRampToValueAtTime(0.9, now + 1.6);
 
-    // shared noise buffer
-    const len = ctx.sampleRate * 2;
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-    this.noiseBuf = buf;
+    // buses
+    this.busSfx = this._bus(0.85);
+    this.busMusic = this._bus(0.62);
+    this.busAmb = this._bus(0.42);
 
-    // a little space
-    this.delay = ctx.createDelay(0.6);
-    this.delay.delayTime.value = 0.32;
-    this.fb = ctx.createGain();
-    this.fb.gain.value = 0.32;
-    this.delay.connect(this.fb).connect(this.delay);
-    const wet = ctx.createGain();
-    wet.gain.value = 0.5;
-    this.delay.connect(wet).connect(this.master);
-    this.wet = wet;
+    // room: generated impulse, no download
+    this.rev = ctx.createConvolver();
+    this.rev.buffer = this._impulse(2.6, 2.4);
+    this.revOut = ctx.createGain();
+    this.revOut.gain.value = 0.5;
+    this.rev.connect(this.revOut).connect(this.master);
+    this.sendMusic = ctx.createGain(); this.sendMusic.gain.value = 0.5; this.sendMusic.connect(this.rev);
+    this.sendSfx = ctx.createGain(); this.sendSfx.gain.value = 0.22; this.sendSfx.connect(this.rev);
+    this.sendAmb = ctx.createGain(); this.sendAmb.gain.value = 0.4; this.sendAmb.connect(this.rev);
 
-    this.buildWind();
-    this.master.gain.linearRampToValueAtTime(0.85, ctx.currentTime + 2.5);
+    // one noise buffer for the whole session
+    const n = ctx.sampleRate * 2;
+    this.noise = ctx.createBuffer(1, n, ctx.sampleRate);
+    const nd = this.noise.getChannelData(0);
+    for (let i = 0; i < n; i++) nd[i] = Math.random() * 2 - 1;
+
+    this._ambience();
+    this.s.nextBeat = now + 0.2;
+    this.s.nextDrip = now + rnd(1.2, 3);
+    this.s.nextCrackle = now + rnd(0.1, 0.4);
+    this.s.nextMoan = now + rnd(18, 34);
+    this.s.nextPhrase = now + rnd(1.5, 4);
+    this.s.sectionUntil = now + rnd(50, 75);
+    this.ready = true;
+    this._loadSprite();
+    this.stats_ = { sprite: 0, plays: 0, fallbacks: 0 };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!this.ctx) return;
+        if (document.hidden) this.ctx.suspend().catch(() => {});
+        else this.ctx.resume().catch(() => {});
+      });
+    }
+    if (typeof window !== 'undefined') window.__audio = this;
   }
 
-  buildWind() {
+  _bus(gain) {
+    const g = this.ctx.createGain();
+    g.gain.value = gain;
+    g.connect(this.master);
+    return g;
+  }
+
+  _impulse(seconds, decay) {
     const ctx = this.ctx;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuf; src.loop = true;
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass'; lp.frequency.value = 380; lp.Q.value = 0.6;
-    const g = ctx.createGain(); g.gain.value = 0.16;
-    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.07;
-    const lfoG = ctx.createGain(); lfoG.gain.value = 180;
-    lfo.connect(lfoG).connect(lp.frequency);
-    const lfo2 = ctx.createOscillator(); lfo2.frequency.value = 0.043;
-    const lfo2G = ctx.createGain(); lfo2G.gain.value = 0.06;
-    lfo2.connect(lfo2G).connect(g.gain);
-    src.connect(lp).connect(g).connect(this.master);
-    src.start(); lfo.start(); lfo2.start();
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const b = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = b.getChannelData(c);
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        // sparse early reflections then a smooth tail
+        const early = i < ctx.sampleRate * 0.09 && Math.random() < 0.002 ? 1 : 0;
+        d[i] = ((Math.random() * 2 - 1) * Math.pow(1 - t, decay) * 0.6) + early * 0.5;
+      }
+    }
+    return b;
+  }
+
+  _loadSprite() {
+    if (this.loading || this.buf) return this.loading;
+    this.loading = fetch('sfx.ogg')
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('sfx ' + r.status))))
+      .then((ab) => new Promise((res, rej) => this.ctx.decodeAudioData(ab, res, rej)))
+      .then((buf) => {
+        this.buf = buf;
+        if (this.stats_) this.stats_.sprite = buf.duration;
+      })
+      .catch(() => { this.buf = null; });
+    return this.loading;
   }
 
   setMuted(m) {
-    this.muted = m;
-    if (this.master) this.master.gain.linearRampToValueAtTime(m ? 0 : 0.85, this.ctx.currentTime + 0.2);
-  }
-
-  env(node, peak, attack, decay, t0 = 0) {
-    const ctx = this.ctx, t = ctx.currentTime + t0;
-    node.gain.cancelScheduledValues(t);
-    node.gain.setValueAtTime(0.0001, t);
-    node.gain.linearRampToValueAtTime(peak, t + attack);
-    node.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
-  }
-
-  noise(dur, filterType, freq, q, peak) {
-    const ctx = this.ctx;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuf;
-    src.playbackRate.value = 0.8 + Math.random() * 0.5;
-    const f = ctx.createBiquadFilter();
-    f.type = filterType; f.frequency.value = freq; f.Q.value = q;
-    const g = ctx.createGain();
-    this.env(g, peak, 0.005, dur);
-    src.connect(f).connect(g).connect(this.master);
-    src.start(); src.stop(ctx.currentTime + dur + 0.1);
-    return f;
-  }
-
-  footstep(run = false) {
+    this.muted = !!m;
     if (!this.ctx) return;
-    this.noise(run ? 0.1 : 0.13, 'bandpass', run ? 1500 : 1100, 1.1, run ? 0.28 : 0.2);
+    const t = this.ctx.currentTime;
+    this.master.gain.cancelScheduledValues(t);
+    this.master.gain.linearRampToValueAtTime(this.muted ? 0 : 0.9, t + 0.25);
+  }
+
+  setIntensity(v) {
+    const n = clamp(v, 0, 2);
+    if (n !== this.intensity) this.intensity = n;
+  }
+
+  setMusicMode(m) {
+    if (m === this.mode) return;
+    this.mode = m;
+    if (this.ctx) this.s.nextBeat = this.ctx.currentTime + 0.1;
+  }
+
+  stats() {
+    return {
+      ready: this.ready, muted: this.muted, mode: this.mode, intensity: this.intensity,
+      sprite: this.buf ? +this.buf.duration.toFixed(2) : 0,
+      voices: this.voices, ...(this.stats_ || {})
+    };
+  }
+
+  // ------------------------------------------------------------ sprite play
+  _play(name, opts) {
+    if (!this.ctx || this.muted) return false;
+    const e = SFX[name];
+    if (!e || !this.buf) { this.stats_ && this.stats_.fallbacks++; return false; }
+    if (this.voices > 26) return false;
     const ctx = this.ctx;
-    const o = ctx.createOscillator();
-    o.type = 'sine'; o.frequency.value = 70 + Math.random() * 30;
+    const o = opts || {};
+    const src = ctx.createBufferSource();
+    src.buffer = this.buf;
+    src.playbackRate.value = clamp((o.rate || 1) * rnd(0.96, 1.04), 0.5, 2);
     const g = ctx.createGain();
-    this.env(g, 0.12, 0.005, 0.09);
-    o.connect(g).connect(this.master);
-    o.start(); o.stop(ctx.currentTime + 0.15);
+    const t = ctx.currentTime + (o.delay || 0);
+    const peak = clamp(o.gain == null ? 1 : o.gain, 0, 2);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.05, (o.dur || e.dur) * 1.1));
+    let node = g;
+    if (ctx.createStereoPanner && o.pan) {
+      const p = ctx.createStereoPanner();
+      p.pan.value = clamp(o.pan, -1, 1);
+      g.connect(p);
+      node = p;
+    }
+    src.connect(g);
+    node.connect(o.bus || this.busSfx);
+    if (o.send !== 0) node.connect(this.sendSfx);
+    const off = clamp(e.off + (o.skip || 0), 0, Math.max(0, this.buf.duration - 0.02));
+    const dur = Math.max(0.03, Math.min(o.dur || e.dur, this.buf.duration - off));
+    src.start(t, off, dur);
+    this.voices++;
+    src.onended = () => { this.voices--; };
+    this.stats_ && this.stats_.plays++;
+    return true;
+  }
+
+  _synthNoise(dur, type, freq, q, gain, delay) {
+    const ctx = this.ctx, t = ctx.currentTime + (delay || 0);
+    const s = ctx.createBufferSource();
+    s.buffer = this.noise;
+    s.playbackRate.value = rnd(0.9, 1.1);
+    const f = ctx.createBiquadFilter();
+    f.type = type; f.frequency.value = freq; f.Q.value = q || 1;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f).connect(g).connect(this.busSfx);
+    g.connect(this.sendSfx);
+    s.start(t); s.stop(t + dur + 0.05);
+    return { f, g, t };
+  }
+
+  _synthTone(type, f0, f1, dur, gain, delay, bus) {
+    const ctx = this.ctx, t = ctx.currentTime + (delay || 0);
+    const o = ctx.createOscillator();
+    o.type = type; o.frequency.setValueAtTime(f0, t);
+    if (f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain, t + Math.min(0.02, dur * 0.2));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(bus || this.busSfx);
+    g.connect(this.sendSfx);
+    o.start(t); o.stop(t + dur + 0.05);
+    return { o, g, t };
+  }
+
+  // ------------------------------------------------------------- events
+  footstep(running) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastStep < 0.16) return;
+    this.lastStep = now;
+    const names = ['step1', 'step2', 'step3', 'step4', 'step5', 'step6'];
+    const n = names[this.stepIdx++ % names.length];
+    // running steps are brighter and louder, and land with a little armour jingle
+    const ok = this._play(n, {
+      gain: running ? 0.9 : 0.62,
+      rate: running ? rnd(1.04, 1.12) : rnd(0.94, 1.02),
+      pan: rnd(-0.22, 0.22)
+    });
+    if (!ok) {
+      this._synthNoise(0.12, 'bandpass', running ? 1500 : 1100, 1.1, running ? 0.1 : 0.07);
+      this._synthTone('sine', 78, 52, 0.11, running ? 0.1 : 0.07);
+    }
+    if (running && Math.random() < 0.35) this._play('armor1', { gain: 0.16, rate: rnd(1.1, 1.3), pan: rnd(-0.3, 0.3) });
   }
 
   strike() {
     if (!this.ctx) return;
-    const ctx = this.ctx;
-    const f = this.noise(0.22, 'bandpass', 700, 0.9, 0.3);
-    f.frequency.setValueAtTime(500, ctx.currentTime);
-    f.frequency.exponentialRampToValueAtTime(3200, ctx.currentTime + 0.18);
-    for (const [hz, gain] of [[1450, 0.12], [2190, 0.08]]) {
-      const o = ctx.createOscillator();
-      o.type = 'triangle'; o.frequency.value = hz * (0.98 + Math.random() * 0.04);
-      const g = ctx.createGain();
-      this.env(g, gain, 0.004, 0.3);
-      o.connect(g).connect(this.master);
-      o.start(); o.stop(ctx.currentTime + 0.4);
+    const ok = this._play('swing' + (1 + ((Math.random() * 4) | 0)), { gain: 0.85, rate: rnd(0.92, 1.06), pan: rnd(-0.15, 0.15) });
+    if (!ok) {
+      const s = this._synthNoise(0.2, 'bandpass', 700, 0.9, 0.12);
+      s.f.frequency.setValueAtTime(500, s.t);
+      s.f.frequency.exponentialRampToValueAtTime(3200, s.t + 0.18);
     }
+    // the sword moving through air has a low body under the hiss
+    this._synthTone('sine', 190, 120, 0.14, 0.05, 0.01);
   }
 
   hit() {
     if (!this.ctx) return;
-    const ctx = this.ctx;
-    const o = ctx.createOscillator();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(160, ctx.currentTime);
-    o.frequency.exponentialRampToValueAtTime(60, ctx.currentTime + 0.18);
-    const g = ctx.createGain();
-    this.env(g, 0.4, 0.004, 0.22);
-    o.connect(g).connect(this.master);
-    o.start(); o.stop(ctx.currentTime + 0.3);
-    this.noise(0.14, 'lowpass', 900, 0.7, 0.3);
+    const ok = this._play(pick(['hit1', 'hit2', 'hit3', 'flesh1']), { gain: 0.95, rate: rnd(0.95, 1.08), pan: rnd(-0.2, 0.2) });
+    if (!ok) {
+      this._synthTone('sine', 160, 60, 0.18, 0.3);
+      this._synthNoise(0.14, 'lowpass', 900, 0.7, 0.12);
+    }
+    // steel edge on every third hit so a combo builds instead of repeating
+    if (Math.random() < 0.34) this._play('steel1', { gain: 0.34, rate: rnd(1.15, 1.35) });
+  }
+
+  parry() {
+    if (!this.ctx) return;
+    this._play('steel2', { gain: 0.8, rate: rnd(0.95, 1.05) });
+    this._synthTone('triangle', 2400, 1800, 0.35, 0.1, 0.01);
   }
 
   hurt() {
     if (!this.ctx) return;
-    const ctx = this.ctx;
-    const o = ctx.createOscillator();
-    o.type = 'square';
-    o.frequency.setValueAtTime(320, ctx.currentTime);
-    o.frequency.exponentialRampToValueAtTime(120, ctx.currentTime + 0.2);
-    const g = ctx.createGain();
-    this.env(g, 0.16, 0.005, 0.25);
-    o.connect(g).connect(this.master);
-    o.start(); o.stop(ctx.currentTime + 0.35);
+    const ok = this._play(pick(['heavy1', 'heavy2', 'boom1']), { gain: 1.0, rate: rnd(0.92, 1.0) });
+    if (!ok) this._synthTone('square', 320, 120, 0.22, 0.16);
+    this._play('armor1', { gain: 0.5, rate: rnd(0.85, 0.95) });
+    this._synthTone('sine', 70, 44, 0.3, 0.22, 0.02);
   }
 
   growl() {
     if (!this.ctx) return;
-    const ctx = this.ctx;
-    const o = ctx.createOscillator();
-    o.type = 'sawtooth'; o.frequency.value = 62;
-    const lfo = ctx.createOscillator(); lfo.frequency.value = 17;
-    const lg = ctx.createGain(); lg.gain.value = 22;
-    lfo.connect(lg).connect(o.frequency);
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420;
-    const g = ctx.createGain();
-    this.env(g, 0.22, 0.06, 0.55);
-    o.connect(lp).connect(g).connect(this.master);
-    o.start(); lfo.start();
-    o.stop(ctx.currentTime + 0.8); lfo.stop(ctx.currentTime + 0.8);
+    const ok = this._play(pick(['growl1', 'growl2', 'growl3']), { gain: 0.55, rate: rnd(0.82, 0.98), pan: rnd(-0.4, 0.4) });
+    if (!ok) {
+      const t = this.ctx.currentTime;
+      const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 62;
+      const lfo = this.ctx.createOscillator(); lfo.frequency.value = 17;
+      const lg = this.ctx.createGain(); lg.gain.value = 22;
+      lfo.connect(lg).connect(o.frequency);
+      const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 420;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.2, t + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+      o.connect(f).connect(g).connect(this.busSfx); g.connect(this.sendSfx);
+      o.start(t); lfo.start(t); o.stop(t + 0.7); lfo.stop(t + 0.7);
+    }
   }
 
   death() {
     if (!this.ctx) return;
-    const ctx = this.ctx;
-    const o = ctx.createOscillator();
-    o.type = 'sawtooth';
-    o.frequency.setValueAtTime(140, ctx.currentTime);
-    o.frequency.exponentialRampToValueAtTime(38, ctx.currentTime + 0.9);
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700;
-    const g = ctx.createGain();
-    this.env(g, 0.24, 0.02, 0.95);
-    o.connect(lp).connect(g).connect(this.master);
-    o.start(); o.stop(ctx.currentTime + 1.1);
+    const ok = this._play(pick(['growl2', 'growl3']), { gain: 0.7, rate: rnd(0.7, 0.8) });
+    if (!ok) this._synthTone('sawtooth', 140, 38, 0.9, 0.18);
+    // the body hitting the floor
+    this._play('boom1', { gain: 0.7, rate: 0.85, delay: 0.34 });
+    this._synthTone('sine', 90, 40, 0.5, 0.16, 0.34);
   }
 
-  pluck(freq, gain = 0.09, when = 0) {
-    const ctx = this.ctx;
-    const t = ctx.currentTime + when;
-    const o = ctx.createOscillator();
-    o.type = 'triangle'; o.frequency.value = freq;
-    const o2 = ctx.createOscillator();
-    o2.type = 'sine'; o2.frequency.value = freq * 2.01;
+  loot(tier) {
+    if (!this.ctx) return;
+    const t = tier || 'common';
+    if (t === 'epic') {
+      this._play('gem1', { gain: 0.85, rate: 1.0 });
+      this._play('coin1', { gain: 0.5, rate: 1.22, delay: 0.05 });
+      this._synthTone('triangle', 1320, 1320, 0.5, 0.1, 0.02);
+      this._synthTone('triangle', 1980, 1980, 0.55, 0.07, 0.12);
+    } else if (t === 'rare') {
+      this._play('gem1', { gain: 0.7, rate: 0.94 });
+      this._play('coin2', { gain: 0.4, rate: 1.1, delay: 0.04 });
+    } else {
+      this._play(pick(['coin1', 'coin2']), { gain: 0.6, rate: rnd(0.97, 1.05) });
+    }
+  }
+
+  levelUp() {
+    if (!this.ctx) return;
+    // rising bell arpeggio on the Hijaz scale: unmistakable, and not a loot sound
+    const root = 293.66;
+    const steps = [0, 4, 7, 12, 16];
+    steps.forEach((s, i) => {
+      const f = root * Math.pow(2, s / 12);
+      this._synthTone('triangle', f, f, 0.55, 0.12 - i * 0.012, i * 0.085, this.busMusic);
+      this._synthTone('sine', f * 2, f * 2, 0.4, 0.04, i * 0.085, this.busMusic);
+    });
+  }
+
+  boss() {    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    // sub drop + a slow brass-ish swell: the room changes when the boss arrives
+    this._synthTone('sine', 120, 34, 1.8, 0.3, 0, this.busMusic);
+    const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 55;
+    const o2 = this.ctx.createOscillator(); o2.type = 'sawtooth'; o2.frequency.value = 82.5;
+    const f = this.ctx.createBiquadFilter(); f.type = 'lowpass';
+    f.frequency.setValueAtTime(180, t); f.frequency.linearRampToValueAtTime(900, t + 1.2);
+    f.frequency.linearRampToValueAtTime(220, t + 2.4);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.22, t + 0.6);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 2.6);
+    o.connect(f); o2.connect(f); f.connect(g).connect(this.busMusic);
+    g.connect(this.sendMusic);
+    o.start(t); o2.start(t); o.stop(t + 2.7); o2.stop(t + 2.7);
+    this._play('heavy1', { gain: 0.9, rate: 0.7, delay: 0.1 });
+  }
+
+  // the title card in the film: a rise, a low hit, then air
+  swell() {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const n = ctx.createBufferSource(); n.buffer = this.noise; n.loop = true;
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.8;
+    bp.frequency.setValueAtTime(180, t);
+    bp.frequency.exponentialRampToValueAtTime(2600, t + 1.5);
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(gain, t + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
-    o.connect(g); o2.connect(g);
-    g.connect(this.master); g.connect(this.delay);
-    o.start(t); o2.start(t);
-    o.stop(t + 1.0); o2.stop(t + 1.0);
+    g.gain.linearRampToValueAtTime(0.1, t + 1.4);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 2.6);
+    n.connect(bp).connect(g).connect(this.busMusic);
+    g.connect(this.sendMusic);
+    n.start(t); n.stop(t + 2.7);
+    this._synthTone('sine', 62, 41, 2.2, 0.24, 1.35, this.busMusic);
+    this._synthTone('triangle', 293.66, 293.66, 1.6, 0.07, 1.5, this.busMusic);
+    this._synthTone('triangle', 440.0, 440.0, 1.8, 0.05, 1.62, this.busMusic);
   }
 
-  pad(freqs, when = 0, dur = 7) {
-    const ctx = this.ctx;
-    const t = ctx.currentTime + when;
-    for (const f of freqs) {
-      for (const det of [-4, 4]) {
-        const o = ctx.createOscillator();
-        o.type = 'sawtooth';
-        o.frequency.value = f * (1 + det / 1200);
-        const lp = ctx.createBiquadFilter();
-        lp.type = 'lowpass'; lp.frequency.value = 700; lp.Q.value = 0.7;
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(0.035, t + 2.2);
-        g.gain.linearRampToValueAtTime(0.0001, t + dur);
-        o.connect(lp).connect(g).connect(this.master);
-        o.start(t); o.stop(t + dur + 0.2);
-      }
-    }
+  ui() {
+    if (!this.ctx) return;
+    this._play(pick(['ui1', 'ui2']), { gain: 0.35, rate: rnd(0.98, 1.06) });
   }
 
-  bird() {
-    const ctx = this.ctx;
-    const notes = 2 + Math.floor(Math.random() * 3);
-    let when = 0;
-    for (let i = 0; i < notes; i++) {
-      const t = ctx.currentTime + when;
+  door() {
+    if (!this.ctx) return;
+    const ok = this._play('door1', { gain: 0.7, rate: rnd(0.95, 1.02) });
+    if (!ok) this._synthNoise(0.7, 'lowpass', 500, 0.8, 0.12);
+  }
+
+  // ---------------------------------------------------------- ambience
+  _ambience() {
+    const ctx = this.ctx, t = ctx.currentTime;
+    // cave rumble: very low noise, breathing slowly
+    const rum = ctx.createBufferSource();
+    rum.buffer = this.noise; rum.loop = true;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 92; lp.Q.value = 0.7;
+    const g = ctx.createGain(); g.gain.value = 0.13;
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.031;
+    const lg = ctx.createGain(); lg.gain.value = 0.05;
+    lfo.connect(lg).connect(g.gain);
+    rum.connect(lp).connect(g).connect(this.busAmb);
+    g.connect(this.sendAmb);
+    rum.start(t); lfo.start(t);
+
+    // drone: root + fifth, retuned at every section
+    this.drone = ctx.createGain();
+    this.drone.gain.value = 0.0;
+    const dlp = ctx.createBiquadFilter(); dlp.type = 'lowpass'; dlp.frequency.value = 420; dlp.Q.value = 0.6;
+    this.droneLP = dlp;
+    this.drone.connect(dlp).connect(this.busMusic);
+    dlp.connect(this.sendMusic);
+    this.droneOscs = [0, 1, 2].map((i) => {
       const o = ctx.createOscillator();
-      o.type = 'sine';
-      const base = 1900 + Math.random() * 900;
-      o.frequency.setValueAtTime(base, t);
-      o.frequency.exponentialRampToValueAtTime(base * (0.7 + Math.random() * 0.7), t + 0.07);
+      o.type = i === 2 ? 'triangle' : 'sine';
+      o.frequency.value = 73.42;
+      const og = ctx.createGain(); og.gain.value = i === 2 ? 0.1 : 0.24;
+      o.connect(og).connect(this.drone);
+      o.start(t);
+      return o;
+    });
+    this.drone.gain.linearRampToValueAtTime(0.3, t + 4);
+    this._retune(ROOTS[0]);
+  }
+
+  _retune(root) {
+    if (!this.ctx || !this.droneOscs) return;
+    const t = this.ctx.currentTime;
+    const f = [root / 2, root * 0.75, root * 1.5];
+    this.droneOscs.forEach((o, i) => {
+      o.frequency.cancelScheduledValues(t);
+      o.frequency.setValueAtTime(o.frequency.value, t);
+      o.frequency.linearRampToValueAtTime(f[i], t + 2.2);
+    });
+  }
+
+  // Karplus-Strong string: an oud in the dark, generated not downloaded
+  _pluck(freq, when, gain, bright) {
+    const ctx = this.ctx, sr = ctx.sampleRate;
+    const N = Math.max(2, Math.round(sr / freq));
+    const len = Math.min(Math.floor(sr * 1.5), Math.floor(sr * 1.4));
+    const buf = ctx.createBuffer(1, len, sr);
+    const d = buf.getChannelData(0);
+    const line = new Float32Array(N);
+    for (let i = 0; i < N; i++) line[i] = Math.random() * 2 - 1;
+    const damp = bright ? 0.994 : 0.990;
+    let idx = 0;
+    for (let i = 0; i < len; i++) {
+      const cur = line[idx];
+      const nxt = line[(idx + 1) % N];
+      line[idx] = (cur + nxt) * 0.5 * damp;
+      d[i] = cur * 0.7;
+      idx = (idx + 1) % N;
+    }
+    const src = ctx.createBufferSource(); src.buffer = buf;
+    const g = ctx.createGain(); g.gain.value = gain;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = bright ? 3600 : 2200;
+    src.connect(lp).connect(g).connect(this.busMusic);
+    g.connect(this.sendMusic);
+    src.start(when);
+  }
+
+  _drum(kind, when, gain) {
+    const ctx = this.ctx, t = when;
+    if (kind === 'dum') {
+      const o = ctx.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(104, t);
+      o.frequency.exponentialRampToValueAtTime(48, t + 0.18);
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(0.05, t + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
-      o.connect(g).connect(this.master);
-      o.start(t); o.stop(t + 0.12);
-      when += 0.09 + Math.random() * 0.1;
+      g.gain.exponentialRampToValueAtTime(0.5 * gain, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
+      o.connect(g).connect(this.busMusic); g.connect(this.sendMusic);
+      o.start(t); o.stop(t + 0.4);
+      const n = ctx.createBufferSource(); n.buffer = this.noise;
+      const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 700;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.09 * gain, t);
+      ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+      n.connect(f).connect(ng).connect(this.busMusic);
+      n.start(t); n.stop(t + 0.06);
+    } else {
+      const n = ctx.createBufferSource(); n.buffer = this.noise;
+      n.playbackRate.value = rnd(0.9, 1.1);
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass'; f.frequency.value = kind === 'riq' ? 5200 : 2400; f.Q.value = kind === 'riq' ? 1.4 : 2.2;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime((kind === 'riq' ? 0.06 : 0.12) * gain, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + (kind === 'riq' ? 0.16 : 0.09));
+      n.connect(f).connect(g).connect(this.busMusic);
+      g.connect(this.sendMusic);
+      n.start(t); n.stop(t + 0.2);
     }
   }
 
-  // called every frame: schedules music and birds a little ahead
+  _drip(when, gain) {
+    const ctx = this.ctx;
+    const o = ctx.createOscillator(); o.type = 'sine';
+    const f = rnd(700, 1500);
+    o.frequency.setValueAtTime(f, when);
+    o.frequency.exponentialRampToValueAtTime(f * 0.55, when + 0.09);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(0.05 * gain, when + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + 0.12);
+    o.connect(g).connect(this.busAmb); g.connect(this.sendAmb);
+    o.start(when); o.stop(when + 0.15);
+  }
+
+  _crackle(when, gain) {
+    const ctx = this.ctx;
+    const n = ctx.createBufferSource(); n.buffer = this.noise;
+    n.playbackRate.value = rnd(0.8, 1.4);
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = rnd(1800, 4200); f.Q.value = 1.1;
+    const g = ctx.createGain();
+    const d = rnd(0.02, 0.06);
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(0.028 * gain, when + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + d);
+    n.connect(f).connect(g).connect(this.busAmb);
+    n.start(when); n.stop(when + d + 0.02);
+  }
+
+  _moan(when) {
+    const ctx = this.ctx;
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(rnd(58, 74), when);
+    o.frequency.linearRampToValueAtTime(rnd(44, 60), when + 2.4);
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 260; f.Q.value = 3;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.linearRampToValueAtTime(0.035, when + 0.9);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + 2.6);
+    o.connect(f).connect(g).connect(this.busAmb);
+    g.connect(this.sendAmb);
+    o.start(when); o.stop(when + 2.7);
+  }
+
+  // ------------------------------------------------------------- score
+  // Called every frame. Schedules a fraction of a second ahead, so the music
+  // never stutters with the frame rate, and never repeats bar-for-bar.
   tick() {
-    if (!this.ctx || this.muted) return;
-    const now = this.ctx.currentTime;
-    const chords = [[110, 164.81, 220], [87.31, 130.81, 174.61], [130.81, 196, 261.63], [98, 146.83, 196]];
-    if (this.nextPad < now + 0.2) {
-      this.pad(chords[this.chordIndex % chords.length], 0.05, 8);
-      this.chordIndex++;
-      this.nextPad = now + 8;
+    if (!this.ready || this.muted) return;
+    const ctx = this.ctx, now = ctx.currentTime, s = this.s;
+    if (this.mode === 'off') return;
+
+    const combat = this.mode === 'boss' ? 2 : this.mode === 'combat' ? 1 : this.intensity;
+    const beatLen = this.mode === 'cinematic' ? 1.35 : combat >= 2 ? 0.42 : combat >= 1 ? 0.5 : 0.74;
+
+    // new section: new root, new breath in the melody
+    if (now > s.sectionUntil) {
+      s.sectionUntil = now + rnd(46, 78);
+      s.root = (s.root + 1 + ((Math.random() * 3) | 0)) % ROOTS.length;
+      this._retune(ROOTS[s.root]);
+      s.nextPhrase = now + rnd(0.6, 2.4);
+      if (this.droneLP) {
+        this.droneLP.frequency.cancelScheduledValues(now);
+        this.droneLP.frequency.setValueAtTime(this.droneLP.frequency.value, now);
+        this.droneLP.frequency.linearRampToValueAtTime(rnd(300, 620), now + 6);
+      }
     }
-    if (this.nextPluck < now + 0.2) {
-      const scale = [440, 523.25, 587.33, 659.25, 783.99, 880];
-      if (Math.random() < 0.75) this.pluck(scale[Math.floor(Math.random() * scale.length)], 0.055);
-      this.nextPluck = now + 1.1 + Math.random() * 1.8;
+
+    // pulse
+    while (s.nextBeat < now + 0.35) {
+      const b = s.beat++;
+      const at = s.nextBeat;
+      if (combat >= 1) {
+        if (b % 4 === 0 || b % 4 === 2) this._drum('dum', at, combat >= 2 ? 1.15 : 0.9);
+        if (b % 4 === 1 || b % 4 === 3) this._drum('tak', at, 0.8);
+        if (combat >= 2 && b % 2 === 1) this._drum('riq', at + beatLen * 0.5, 0.7);
+      } else if (this.mode === 'cinematic') {
+        if (b % 4 === 0) this._drum('dum', at, 0.7);
+      } else if (b % 8 === 0) {
+        this._drum('dum', at, 0.55);
+      } else if (b % 8 === 5 && Math.random() < 0.4) {
+        this._drum('tak', at, 0.35);
+      }
+      s.nextBeat += beatLen * (combat >= 1 ? 1 : rnd(0.96, 1.06));
     }
-    if (this.nextBird < now + 0.2) {
-      this.bird();
-      this.nextBird = now + 4 + Math.random() * 7;
+
+    // melody: short phrases with silence between them, so nothing loops
+    if (now > s.nextPhrase - 0.3) {
+      const scale = this.mode === 'menu' ? SCALE_NAHAWAND : SCALE_HIJAZ;
+      const rootHz = ROOTS[s.root];
+      let deg = pick([0, 0, 4, 5, 7]);
+      const notes = 3 + ((Math.random() * 5) | 0);
+      let t = Math.max(s.nextPhrase, now + 0.05);
+      for (let i = 0; i < notes; i++) {
+        deg = clamp(deg + pick([-2, -1, -1, 0, 1, 1, 2, 3]), -3, 11);
+        const oct = Math.floor(deg / 7), idx = ((deg % 7) + 7) % 7;
+        const hz = rootHz * Math.pow(2, (scale[idx] + 12 * oct) / 12) * (Math.random() < 0.18 ? 2 : 1);
+        const vel = (0.22 + Math.random() * 0.12) * (combat >= 1 ? 0.8 : 1);
+        this._pluck(hz, t, vel, combat >= 1);
+        if (Math.random() < 0.16) this._pluck(hz * 1.5, t + 0.02, vel * 0.4, false);
+        t += rnd(0.26, 0.62) * (combat >= 1 ? 0.8 : 1);
+      }
+      s.nextPhrase = t + rnd(2.6, 7.5) * (combat >= 1 ? 0.55 : 1);
     }
+
+    // dungeon air: drips, torch crackle, the occasional thing moving far away
+    while (s.nextDrip < now + 0.3) { this._drip(s.nextDrip, 1); s.nextDrip = s.nextDrip + rnd(1.6, 5.5); }
+    while (s.nextCrackle < now + 0.3) { this._crackle(s.nextCrackle, rnd(0.5, 1.1)); s.nextCrackle = s.nextCrackle + rnd(0.05, 0.35); }
+    while (s.nextMoan < now + 0.3) { this._moan(s.nextMoan); s.nextMoan = s.nextMoan + rnd(24, 55); }
   }
 }
