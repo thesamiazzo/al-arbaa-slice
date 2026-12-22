@@ -763,6 +763,7 @@
     // the eye meshes carry their position in the vertices, not in their transform,
     // so read their world bounding box rather than their object origin
     var fwd = null, eyeY = domeBox.y0 + (domeBox.y1 - domeBox.y0) * 0.55;
+    var eyeC = null, eyeR = 0.014;
     var eyes = model.getObjectByName('Eyes');
     if (eyes && eyes.geometry && eyes.geometry.attributes && eyes.geometry.attributes.position) {
       var eb = wbox(eyes);
@@ -771,10 +772,18 @@
       var dx = ex - cx, dz = ez - cz, dl = Math.sqrt(dx * dx + dz * dz) || 1;
       fwd = [dx / dl, dz / dl];
       eyeY = (eb.y0 + eb.y1) / 2;
+      // the shipped eye pair: two small islands inside the visor that stay light,
+      // so the dark slit reads as eyes rather than as a chin strap
+      var halfW = (eb.x1 - eb.x0) / 2;
+      eyeC = [[ex - halfW * 0.5, eyeY], [ex + halfW * 0.5, eyeY]];
+      eyeR = Math.max(0.012, halfW * 0.45);
     }
     if (!fwd) fwd = [0, -1];
-    var bh = (domeBox.y1 - domeBox.y0) * 0.21;
-    var lo = eyeY - bh * 0.5, hi = eyeY + bh * 0.5;
+    var dh = domeBox.y1 - domeBox.y0;
+    var bh = dh * 0.26;
+    // lift the slit so it covers the brow line, not the jaw
+    var bc = eyeY + bh * 0.22;
+    var lo = bc - bh * 0.5, hi = bc + bh * 0.5;
     var cx2 = (domeBox.x0 + domeBox.x1) / 2, cz2 = (domeBox.z0 + domeBox.z1) / 2;
     var rest = [], band = [], t = new V3(), u = new V3(), v = new V3(), n = new V3();
     for (var j = 0; j < idx.count; j += 3) {
@@ -786,11 +795,47 @@
       var hx = (t.x + u.x + v.x) / 3 - cx2, hz = (t.z + u.z + v.z) / 3 - cz2;
       var hl = Math.sqrt(hx * hx + hz * hz) || 1;
       var front = (hx / hl) * fwd[0] + (hz / hl) * fwd[1];
-      if (cy >= lo && cy <= hi && front > 0.30) band.push(a, b2, c);
+      var inEye = false;
+      if (eyeC) {
+        var pcx = (t.x + u.x + v.x) / 3;
+        for (var e = 0; e < 2; e++) {
+          var ddx = pcx - eyeC[e][0], ddy = cy - eyeC[e][1];
+          if (ddx * ddx + ddy * ddy < eyeR * eyeR) { inEye = true; break; }
+        }
+      }
+      if (!inEye && cy >= lo && cy <= hi && front > 0.30) band.push(a, b2, c);
       else rest.push(a, b2, c);
     }
     if (band.length < 6) return 'too small';
     darkenTris(dome, band, 0.03);
+    // two pale eye lights sitting on the dome surface inside the slit
+    if (eyeC && domeBox) {
+      var f3 = [fwd[0], 0, fwd[1]];
+      var dcx = (domeBox.x0 + domeBox.x1) / 2, dcz = (domeBox.z0 + domeBox.z1) / 2;
+      var surf = -1e9, tp = new V3();
+      for (var vi = 0; vi < pos.count; vi++) {
+        tp.set(pos.getX(vi), pos.getY(vi), pos.getZ(vi)).applyMatrix4(m);
+        if (Math.abs(tp.y - eyeY) > 0.025) continue;
+        var dd = (tp.x - dcx) * f3[0] + (tp.z - dcz) * f3[2];
+        if (dd > surf) surf = dd;
+      }
+      if (surf > -1e8) {
+        var paleMat = blankMat(true);
+        paleMat.color.setHex(0xefe4c8);
+        paleMat.metalness = 0; paleMat.roughness = 0.5;
+        for (var q = 0; q < 2; q++) {
+          var px = eyeC[q][0] + f3[0] * (surf - 0.004);
+          var pz = dcz + f3[2] * (surf - 0.004);
+          var wp = new V3(px, eyeC[q][1] + 0.009, pz);
+          var lp = dome.worldToLocal(wp.clone());
+          var eyeMesh = part(sph(0.012, 8), paleMat);
+          eyeMesh.scale.set(1, 0.55, 0.42);
+          eyeMesh.position.copy(lp);
+          eyeMesh.userData.artEye = true;
+          dome.add(eyeMesh);
+        }
+      }
+    }
     geo.userData.helmBand = true;
     return band.length / 3;
   }
