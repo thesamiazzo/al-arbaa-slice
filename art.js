@@ -405,16 +405,10 @@
       shield.add(field);
       var face = part(dome(outline.map(function (p) { return [p[0] * 0.90, p[1] * 0.90]; }), 0.05, 0.028), mat(def, 'cloth'));
       face.position.z = -0.07; shield.add(face);
-      var boss = part(sph(0.042, 12), mat(def, 'trim'));
-      boss.position.z = 0.06; shield.add(boss);
-      var sgem = part(new K.OctahedronGeometry(0.030, 0), mat(def, 'gem'));
-      sgem.position.z = 0.09; shield.add(sgem);
-      if (def.weapon !== 'spear') {
-        var cross = part(box(0.018, 0.38, 0.018), mat(def, 'trim'));
-        cross.position.z = 0.05; shield.add(cross);
-        var bar = part(box(0.24, 0.020, 0.016), mat(def, 'trim'));
-        bar.position.set(0, 0.12, 0.052); shield.add(bar);
-      }
+      // one small jewel on the field and nothing else: a boss sphere and a cross
+      // of two boxes read as a lump and a gold cross swallowing the field
+      var sgem = part(new K.OctahedronGeometry(0.024, 0), mat(def, 'gem'));
+      sgem.position.z = -0.115; shield.add(sgem);
       L.add(shield);
     } else if (def.weapon === 'towershield') {
       var ts = new K.Group();
@@ -776,7 +770,7 @@
     var fa = forearm ? boneModelPos(forearm) : lp;
     var outX = (lp.x - rp.x) >= 0 ? 1 : -1;
     if (handR) mount(handR, kit.userData.weapon, [rp.x, rp.y + 0.02, rp.z - 0.05], [-0.30, 0, -0.22]);
-    if (forearm) mount(forearm, kit.userData.offhand, [fa.x + outX * 0.17, fa.y + 0.16, fa.z + 0.30], [-0.06, 2.08, 0]);
+    if (forearm) mount(forearm, kit.userData.offhand, [fa.x + outX * 0.22, fa.y + 0.16, fa.z + 0.38], [0.9, 2.08 + outX * 0.26, 0]);
     else if (handL) mount(handL, kit.userData.offhand, [lp.x - 0.02, lp.y - 0.02, lp.z - 0.10], [-0.06, 0.30, 0]);
     if (spine) mount(spine, kit.userData.back, [sp.x, sp.y + 0.19, sp.z - 0.23], [-0.16, 0, 0]);
     if (head) mount(head, kit.userData.head, [hp.x, hp.y + 0.12, hp.z + 0.01], [0, 0, 0]);
