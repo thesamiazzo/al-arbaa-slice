@@ -15,7 +15,7 @@
   // trim = bright edge metal, gem = single saturated accent, cape/plume = cloth.
   var CLASSES = {
     gold: { ar: 'الفارس الذهبي', metal: 0xe8c25a, metalDark: 0xa8812c, cloth: 0x2f3272, clothDark: 0x1b1d47,
-      leather: 0x4b3520, trim: 0xf7e9bd, gem: 0x6ae8f2, cape: 0x59683f, plume: 0xf6f2e6,
+      leather: 0x4b3520, trim: 0xf7e9bd, gem: 0x6ae8f2, cape: 0x353b2a, plume: 0xf6f2e6,
       weapon: 'swordshield', silhouette: 'plume+cape+kiteshield' },
     blue: { ar: 'الفارس الأزرق', metal: 0xc6d5e6, metalDark: 0x7d92ad, cloth: 0x1e4177, clothDark: 0x122a4d,
       leather: 0x333b48, trim: 0xeef5ff, gem: 0x54a9ff, cape: 0x16233d, plume: 0xa9d8ff,
@@ -60,7 +60,19 @@
     // Only ever the material class the live scene already uses. Constructing a
     // material from window.__THREE__ risks a second three instance, and a
     // material the renderer cannot program throws on every frame.
-    return new K.Mat({ color: 0xffffff });
+    var m = new K.Mat({ color: 0xffffff });
+    // Toon ramp: quantise the lit colour into four bands inside the shader of a
+    // material the renderer already owns. No new classes, no second instance.
+    m.onBeforeCompile = function (sh) {
+      sh.fragmentShader = sh.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        '#include <dithering_fragment>\n' +
+        '\tfloat artL = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));\n' +
+        '\tfloat artQ = floor(artL * 5.0 + 0.5) / 5.0;\n' +
+        '\tgl_FragColor.rgb *= mix(1.0, artQ / max(artL, 0.001), 0.8);'
+      );
+    };
+    return m;
   }
 
   function collect() {
@@ -380,13 +392,11 @@
                    [0.11, -0.26], [0, -0.42], [-0.11, -0.26], [-0.21, -0.10],
                    [-0.27, 0.08], [-0.26, 0.29]];
       }
-      var rim = part(dome(outline.map(function (p) { return [p[0] * 1.07, p[1] * 1.07]; }), 0.05, 0.02), mat(def, 'trim'));
-      rim.position.z = -0.006; shield.add(rim);
+      // no full-face trim plate: it covered the shield and read as white card
       var field = part(dome(outline, 0.045, 0.05), mat(def, 'metalDark'));
       shield.add(field);
-      // the field is the class cloth, not the trim colour: it must not out-shine the armour
-      var face = part(dome(outline.map(function (p) { return [p[0] * 0.80, p[1] * 0.80]; }), 0.05, 0.05), mat(def, 'cloth'));
-      face.position.z = 0.010; shield.add(face);
+      var face = part(dome(outline.map(function (p) { return [p[0] * 0.90, p[1] * 0.90]; }), 0.05, 0.045), mat(def, 'cloth'));
+      face.position.z = 0.012; shield.add(face);
       var boss = part(sph(0.042, 12), mat(def, 'trim'));
       boss.position.z = 0.06; shield.add(boss);
       var sgem = part(new K.OctahedronGeometry(0.030, 0), mat(def, 'gem'));
@@ -462,14 +472,14 @@
       // curved back, short: a crest, not a plank
       var crestO = [[0.05, 0.17], [0.10, 0.11], [0.11, 0.02], [0.08, -0.06],
                     [0.02, -0.09], [-0.04, -0.06], [-0.05, 0.03], [-0.02, 0.12]];
-      var crest = part(prism(crestO, 0.044), mat(def, 'metal'));
-      crest.rotation.y = Math.PI / 2;
-      crest.position.set(0, 0.07, 0.01);
-      H.add(crest);
-      var crestEdge = part(prism(crestO.map(function (q) { return [q[0] * 1.08, q[1] * 1.08]; }), 0.018), mat(def, 'metalDark'));
-      crestEdge.rotation.y = Math.PI / 2;
-      crestEdge.position.set(0, 0.07, 0.01);
+      var crestEdge = part(prism(crestO.map(function (q) { return [q[0] * 1.09, q[1] * 1.09]; }), 0.020), mat(def, 'metalDark'));
+      crestEdge.rotation.y = Math.PI / 2; crestEdge.rotation.x = -0.18;
+      crestEdge.position.set(0, 0.06, 0.01);
       H.add(crestEdge);
+      var crest = part(prism(crestO, 0.050), mat(def, 'metal'));
+      crest.rotation.y = Math.PI / 2; crest.rotation.x = -0.18;
+      crest.position.set(0, 0.065, 0.01);
+      H.add(crest);
     }
     if (def.weapon === 'greatsword') {
       var hn1 = part(cone(0.045, 0.26, 6), mat(def, 'metal'));
