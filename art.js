@@ -3,6 +3,14 @@
  * silhouette props, without touching gameplay code. Everything here is
  * generated in code: no third-party mesh or texture is added by this file.
  *
+ *
+ * ADDRESSING, read this before reading a render. Every dress pass here works by
+ * matching mesh names on whatever rig the build ships. When the hero was replaced
+ * (v97, Quaternius Warrior) none of the old names existed any more, so the module
+ * stopped addressing anything and the hero rendered bare white and grey. It looked
+ * exactly like a materials bug and cost the lead a session chasing shading. If the
+ * hero ever looks untinted again, check roleOf() against the live mesh names first.
+ *
  * Public API: window.__art.apply(classKey[, {enemiesOnly:true}]), window.__art.shapeEnemies(),
  *              window.__art.classes, window.__art.enemies
  */
@@ -536,12 +544,20 @@
     if (/Arms_Elf|Arms_Elf_Male_Body/.test(name)) return 'skin';
     if (/SuperHero_Male/.test(name)) return 'skin';
     if (/Body_Male_Ranger_Body/.test(name)) return 'cloth';
+    // v115 hero (Quaternius Warrior + helm built to the rig)
+    if (/Visor/i.test(name)) return null;          // the helm's own dark visor, left alone
+    if (/HeroHelm/i.test(name)) return 'metal';
+    if (/ShoulderPad/i.test(name)) return 'metalDark';
+    if (/Warrior_Sword|Sword/i.test(name)) return 'trim';
+    if (/^Face$/.test(name)) return 'skin';
+    if (/Warrior_Body/i.test(name)) return 'cloth';
     return null;
   }
 
   function dressBody(model, def) {
     model.traverse(function (o) {
       if (!o.isMesh) return;
+      if (o.visible === false) return;   // the rig hides Face while the helm is worn
       var role = roleOf(o.name);
       if (!role) return;
       var m = o.material;
@@ -559,6 +575,13 @@
       else if (role === 'eye') { m.color.setHex(0x0d0d12); m.metalness = 0.2; m.roughness = 0.25; }
       m.needsUpdate = true;
       o.material = mat(def, role);
+      // the v115 helm ships its own vertex colours, which fight the class colour
+      // and turn the gold a dull blue-grey: drop them on the helm only, after the
+      // class material is in place or the flag lands on the discarded material
+      if (/HeroHelm/.test(o.name) && o.material) {
+        o.material.vertexColors = false;
+        o.material.needsUpdate = true;
+      }
     });
   }
 
@@ -840,6 +863,111 @@
     return band.length / 3;
   }
 
+  // v115 hero: the helm is a root-parented group built to the rig, and it already
+  // carries its own dark visor plate. Keep that plate near-black and give it two
+  // pale eye lights, which is what makes a helmet read as inhabited at 390 px.
+  function dressHelm(model) {
+    var helm = model.getObjectByName('HeroHelm');
+    if (!helm) return null;
+    model.updateMatrixWorld(true);
+    var visor = null;
+    helm.traverse(function (o) { if (o.isMesh && /Visor/i.test(o.name)) visor = o; });
+    if (!visor || !visor.geometry) return null;
+    if (visor.userData.eyesDone) return 'already';
+    var V3 = helm.position.constructor;
+    if (!visor.geometry.boundingBox) visor.geometry.computeBoundingBox();
+    var wb = visor.geometry.boundingBox.clone().applyMatrix4(visor.matrixWorld);
+    var hb2 = { x0: 9, x1: -9, z0: 9, z1: -9 };
+    helm.traverse(function (o) {
+      if (!o.isMesh || !o.geometry) return;
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      var b2 = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld);
+      if (b2.min.x < hb2.x0) hb2.x0 = b2.min.x; if (b2.max.x > hb2.x1) hb2.x1 = b2.max.x;
+      if (b2.min.z < hb2.z0) hb2.z0 = b2.min.z; if (b2.max.z > hb2.z1) hb2.z1 = b2.max.z;
+    });
+    var vcx = (wb.min.x + wb.max.x) / 2, vcz = (wb.min.z + wb.max.z) / 2;
+    var hcx = (hb2.x0 + hb2.x1) / 2, hcz = (hb2.z0 + hb2.z1) / 2;
+    var fx = vcx - hcx, fz = vcz - hcz, fl = Math.sqrt(fx * fx + fz * fz) || 1;
+    fx /= fl; fz /= fl;
+    if (visor.material && visor.material.color) {
+      visor.material.color.setHex(0x0f1114);
+      visor.material.metalness = 0.1; visor.material.roughness = 0.85;
+      visor.material.needsUpdate = true;
+    }
+    var w = wb.max.x - wb.min.x, h = wb.max.y - wb.min.y;
+    var eyeR = Math.max(0.012, Math.min(w * 0.10, h * 0.42));
+    var paleMat = blankMat(true);
+    paleMat.color.setHex(0xefe4c8);
+    paleMat.metalness = 0; paleMat.roughness = 0.5;
+    var ey = (wb.min.y + wb.max.y) / 2;
+    var frontZ = fz < 0 ? wb.min.z : wb.max.z;
+    for (var q = 0; q < 2; q++) {
+      var ex = vcx + (q ? 1 : -1) * w * 0.22;
+      var wp = new V3(ex + fx * 0.008, ey, frontZ + fz * 0.008);
+      var lp = visor.worldToLocal(wp.clone());
+      var eye = part(sph(eyeR, 8), paleMat);
+      eye.scale.set(1, 0.6, 0.45);
+      eye.position.copy(lp);
+      eye.userData.artEye = true;
+      visor.add(eye);
+    }
+    visor.userData.eyesDone = true;
+    return 'eyes ' + (visor.name || 'visor');
+  }
+
+  // The rig hides Face under the helm but the body mesh keeps its head, so the
+  // helm's face opening shows a purple skull. Darken the body above the helm's
+  // lower rim so the opening reads as shadow behind the visor.
+  function shadowHead(model) {
+    var helm = model.getObjectByName('HeroHelm');
+    var body = model.getObjectByName('Warrior_Body');
+    if (!helm || !body || !body.geometry) return null;
+    if (body.userData.headShaded) return 'already';
+    model.updateMatrixWorld(true);
+    var lowY = 9, hbx0 = 9, hbx1 = -9, hbz0 = 9, hbz1 = -9;
+    helm.traverse(function (o) {
+      if (!o.isMesh || !o.geometry) return;
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      var b = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld);
+      if (b.min.y < lowY) lowY = b.min.y;
+      if (b.min.x < hbx0) hbx0 = b.min.x; if (b.max.x > hbx1) hbx1 = b.max.x;
+      if (b.min.z < hbz0) hbz0 = b.min.z; if (b.max.z > hbz1) hbz1 = b.max.z;
+    });
+    var g = body.geometry, pos = g.attributes.position, idx = g.index, m = body.matrixWorld;
+    var V3 = helm.position.constructor, t = new V3(), u = new V3(), v = new V3();
+    // only the face opening, never the back of the skull: the body's head runs
+    // 0.36 back against a helm that stops at 0.18, so its back is visible from
+    // behind, and darkening it there reads as a hole in the helm
+    var visor = null;
+    helm.traverse(function (o) { if (o.isMesh && /Visor/i.test(o.name)) visor = o; });
+    var fwd = [0, -1];
+    if (visor && visor.geometry) {
+      if (!visor.geometry.boundingBox) visor.geometry.computeBoundingBox();
+      var vb = visor.geometry.boundingBox.clone().applyMatrix4(visor.matrixWorld);
+      var dx = (vb.min.x + vb.max.x) / 2 - (hbx0 + hbx1) / 2;
+      var dz = (vb.min.z + vb.max.z) / 2 - (hbz0 + hbz1) / 2;
+      var dl = Math.sqrt(dx * dx + dz * dz) || 1;
+      fwd = [dx / dl, dz / dl];
+    }
+    var cut = lowY + 0.03, tris = [];
+    var total = idx ? idx.count : pos.count;   // the body ships non-indexed
+    for (var j = 0; j < total; j += 3) {
+      var a = idx ? idx.getX(j) : j, b2 = idx ? idx.getX(j + 1) : j + 1, c = idx ? idx.getX(j + 2) : j + 2;
+      t.set(pos.getX(a), pos.getY(a), pos.getZ(a)).applyMatrix4(m);
+      u.set(pos.getX(b2), pos.getY(b2), pos.getZ(b2)).applyMatrix4(m);
+      v.set(pos.getX(c), pos.getY(c), pos.getZ(c)).applyMatrix4(m);
+      if ((t.y + u.y + v.y) / 3 <= cut) continue;
+      var mx = (t.x + u.x + v.x) / 3 - (hbx0 + hbx1) / 2, mz = (t.z + u.z + v.z) / 3 - (hbz0 + hbz1) / 2;
+      var ml = Math.sqrt(mx * mx + mz * mz) || 1;
+      if ((mx / ml) * fwd[0] + (mz / ml) * fwd[1] > 0.15) tris.push(a, b2, c);
+    }
+    if (!tris.length) return 'none';
+    // a coif tone, not black: near-black read as a hole punched in the helm
+    darkenTris(body, tris, 0.16);
+    body.userData.headShaded = true;
+    return tris.length / 3;
+  }
+
   // Darken a run of triangles by writing vertex colours. No extra material and no
   // index surgery: a group whose material goes missing simply drops its triangles,
   // which punches a hole in the mesh instead of shading it.
@@ -924,12 +1052,19 @@
         model.traverse(function (o) {
           if (!o.isMesh || !o.geometry || Array.isArray(o.material)) return;
           if (/sword/i.test(o.name)) return;
+          if (/HeroHelm/i.test(o.name)) return;   // the helm is flat-shaded: a cavity bake writes a black patch on it
+          if (o.geometry.attributes && o.geometry.attributes.color) return;   // already baked by the lead
           if (bakeCavity(o.geometry, def.cavity)) { o.material = cavityMaterial(o.material); done++; }
         });
         if (window.console) console.log('art: cavity baked on ' + done + ' meshes');
       } catch (e) { warnOnce('cavity', e); }
     }
     try { restoreTextures(model); } catch (e) { if (window.console) console.warn('art: texture restore skipped', e); }
+    try { var sh = shadowHead(model); if (window.console) console.log('art: head shadow ' + sh); } catch (e) { warnOnce('head shadow', e); }
+    try {
+      var dh = dressHelm(model);
+      if (window.console) console.log('art: helm ' + dh);
+    } catch (e) { warnOnce('helm eyes', e); }
     try {
       var hb = cutHelmBand(model);
       if (window.console) console.log('art: helm band ' + (typeof hb === 'number' ? hb + ' tris' : hb));
@@ -988,7 +1123,7 @@
     if (forearm) mount(forearm, kit.userData.offhand, [fa.x + outX * 0.22, fa.y + 0.16, fa.z + 0.38], [0.9, 2.08 + outX * 0.26, 0]);
     else if (handL) mount(handL, kit.userData.offhand, [lp.x - 0.02, lp.y - 0.02, lp.z - 0.10], [-0.06, 0.30, 0]);
     if (spine) mount(spine, kit.userData.back, [sp.x, sp.y + 0.19, sp.z - 0.23], [-0.16, 0, 0]);
-    if (head) mount(head, kit.userData.head, [hp.x, hp.y + 0.12, hp.z + 0.01], [0, 0, 0]);
+    if (head && !model.getObjectByName('HeroHelm')) mount(head, kit.userData.head, [hp.x, hp.y + 0.12, hp.z + 0.01], [0, 0, 0]);
     return def;
   }
 
