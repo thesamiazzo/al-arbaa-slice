@@ -479,17 +479,82 @@ export class Sound {
   growl(e) {
     if (!this.ctx) return;
     const kind = e ? this._voiceFor(e) : this._guessVoice('growl');
+    const cfg = e && e.cfg;
+    // Crossing half health is the one moment in a boss fight that must not
+    // sound like the swings around it. The game sets enraged and then calls
+    // growl, so this needs no new hook from the lead.
+    if (cfg && cfg.boss && e.enraged) {
+      if (!this._announced) this._announced = new WeakSet();
+      if (!this._announced.has(e)) { this._announced.add(e); this._bossPhase(); return; }
+    }
+    // The same call covers the wind-up and the swing; the game marks the swing
+    // with attacking > 0, so the two can sound different without a new hook.
+    if (e && (e.attacking || 0) > 0.05) return this._swingVoice(kind);
     if (kind === 'wraith') return this._wraithVoice(false);
     if (kind === 'brute') return this._bruteVoice(false);
     return this._ghoulVoice(false);
   }
 
+  // the moment a boss decides to stop playing: everything drops an octave
+  _bossPhase() {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._synthTone('sine', 62, 27, 0.9, 0.5, 0, this.busSfx);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(180, t);
+    lp.frequency.exponentialRampToValueAtTime(1400, t + 0.7);
+    lp.frequency.exponentialRampToValueAtTime(300, t + 1.5);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.34, t + 0.22);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.6);
+    lp.connect(g).connect(this.busSfx); g.connect(this.sendSfx); g.connect(this.rev);
+    for (const f0 of [49, 73.5, 98]) {
+      const o = ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(f0 * 1.5, t + 0.9);
+      o.connect(lp); o.start(t); o.stop(t + 1.7);
+    }
+    const shriek = this._breath(0.6, 'bandpass', 2100, 4, 0.16, 0.1);
+    shriek.f.frequency.exponentialRampToValueAtTime(900, t + 0.7);
+    this._play('boom1', { gain: 0.8, rate: 0.75, delay: 0.02 });
+  }
+
+  // the swing itself: short, hard, and higher than the wind-up that led to it
+  _swingVoice(kind) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._breath(0.34, 'bandpass', kind === 'brute' ? 620 : 980, 1.1, 0.95);
+    this._synthTone('sine', kind === 'brute' ? 120 : 170, 44, 0.3, 0.8, 0, this.busSfx);
+    this._synthTone('square', 330, 180, 0.2, 0.2, 0.01, this.busSfx);
+  }
+
   death(e) {
     if (!this.ctx) return;
     const kind = e ? this._voiceFor(e) : this._guessVoice('death');
+    // a splitter does not just die: it tears in half and the halves come back.
+    // The game spawns them; the sound for that moment is ours, and it has to
+    // land with the spawn, not with the death.
+    const cfg = e && e.cfg;
+    if (cfg && cfg.splitter && !cfg.small) {
+      if (kind === 'brute') this._bruteVoice(true); else this._ghoulVoice(true);
+      this._splitBurst();
+      return;
+    }
     if (kind === 'wraith') return this._wraithVoice(true);
     if (kind === 'brute') return this._bruteVoice(true);
     return this._ghoulVoice(true);
+  }
+
+  // the moment a splitter comes apart and two smaller ones leave it
+  _splitBurst() {
+    const ctx = this.ctx, t = ctx.currentTime + 0.12;
+    const w = this._breath(0.4, 'bandpass', 560, 3.2, 0.3);
+    const am = ctx.createOscillator(); am.frequency.value = 21;
+    const ag = ctx.createGain(); ag.gain.value = 0.15;
+    am.connect(ag).connect(w.g.gain);
+    am.start(t); am.stop(t + 0.45);
+    this._synthTone('sine', 150, 66, 0.34, 0.3, 0.12, this.busSfx);
+    this._synthTone('triangle', 620, 940, 0.22, 0.1, 0.34, this.busSfx);
+    this._synthTone('triangle', 700, 1080, 0.22, 0.09, 0.46, this.busSfx);
   }
 
   loot(tier) {
