@@ -3,7 +3,8 @@
  * silhouette props, without touching gameplay code. Everything here is
  * generated in code: no third-party mesh or texture is added by this file.
  *
- * Public API: window.__art.apply(classKey), window.__art.classes, window.__art.enemies
+ * Public API: window.__art.apply(classKey[, {enemiesOnly:true}]), window.__art.shapeEnemies(),
+ *              window.__art.classes, window.__art.enemies
  */
 (function () {
   'use strict';
@@ -544,7 +545,7 @@
       var role = roleOf(o.name);
       if (!role) return;
       var m = o.material;
-      if (!m) return;
+      if (!m || Array.isArray(m) || !m.color) return;
       // keep the shipped texture before it is replaced: it carries the painted face
       if (!o.userData.origMap && m.map) o.userData.origMap = m.map;
       m.map = null;
@@ -569,7 +570,7 @@
         if (c.isMesh || c.isBone) return;
         c.name = c.name || 'art.helm';
         c.traverse(function (o) {
-          if (!o.isMesh || !o.material) return;
+          if (!o.isMesh || !o.material || Array.isArray(o.material) || !o.material.color) return;
           var hex = o.material.color.getHex();
           // metalness 1 on the shipped helm mirrors a bright environment and the
           // helmet's own crest piece renders white; keep the class colour instead
@@ -578,7 +579,7 @@
             // a bright gold under the brazier light clips to pure white on the dome;
             // scale it down so the dome reads as a lit highlight instead of a hole
             var hc = new K.Color(def.metal);
-            hc.r *= 0.866; hc.g *= 0.845; hc.b *= 0.72;
+            hc.r *= 0.77; hc.g *= 0.75; hc.b *= 0.62;
             o.material.color.copy(hc);
             o.material.metalness = 0.12; o.material.roughness = 0.7;
           }
@@ -591,7 +592,7 @@
     var sword = model.getObjectByName('sword');
     if (sword) {
       sword.traverse(function (o) {
-        if (!o.isMesh || !o.material) return;
+        if (!o.isMesh || !o.material || Array.isArray(o.material) || !o.material.color) return;
         var hex = o.material.color.getHex();
         if (hex === 0x53331f) { o.material.color.setHex(def.leather); o.material.metalness = 0.1; o.material.roughness = 0.8; }
         else { o.material.color.setHex(def.trim); o.material.metalness = 1; o.material.roughness = 0.18; }
@@ -677,31 +678,143 @@
     // and a skinned mesh with no skeleton throws inside the render traverse.
     var body = null;
     model.traverse(function (o) { if (o.isMesh && o.name === 'SuperHero_Male') body = o; });
-    if (!body || !body.userData.origMap) return;
+    if (!body) return;
     if (body.userData.splitDone) return;
     var g = body.geometry, idx = g.index;
     if (!idx || !g.attributes || !g.attributes.position) return;
     try {
-      var pos = g.attributes.position, head = [], rest = [];
+      var pos = g.attributes.position, head = [], rest = [], first = [];
+      var hMin = 1e9, hMax = -1e9;
       for (var i = 0; i < idx.count; i += 3) {
         var a = idx.getX(i), b = idx.getX(i + 1), c = idx.getX(i + 2);
         var y = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
-        (y > 1.50 ? head : rest).push(a, b, c);
+        if (y > 1.50) {
+          head.push(a, b, c);
+          if (y < hMin) hMin = y;
+          if (y > hMax) hMax = y;
+        } else rest.push(a, b, c);
       }
       if (!head.length || !rest.length) return;
-      var order = rest.concat(head);
-      var arr = new Uint16Array(order.length);
-      for (var k = 0; k < order.length; k++) arr[k] = order[k];
-      g.setIndex(new idx.constructor(arr, 1));   // same class as the live index: no new instance
-      g.clearGroups();
-      g.addGroup(0, rest.length, 0);
-      g.addGroup(rest.length, head.length, 1);
-      var faceMat = texturedMat(body.userData.origMap);
-      body.material = [body.material, faceMat];
+      // a dark band across the eyes: triangles inside a slice of the head's own
+      // height whose normal points forward. Front-facing only, or the band wraps
+      // around the skull and reads as a blindfold.
+      var hh = hMax - hMin;
+      var lo = hMin + hh * 0.36, hi = hMin + hh * 0.50;
+      var band = [], skull = [];
+      for (var j = 0; j < head.length; j += 3) {
+        var p0 = head[j], p1 = head[j + 1], p2 = head[j + 2];
+        var cy = (pos.getY(p0) + pos.getY(p1) + pos.getY(p2)) / 3;
+        var ux = pos.getX(p1) - pos.getX(p0), uy = pos.getY(p1) - pos.getY(p0), uz = pos.getZ(p1) - pos.getZ(p0);
+        var vx = pos.getX(p2) - pos.getX(p0), vy = pos.getY(p2) - pos.getY(p0), vz = pos.getZ(p2) - pos.getZ(p0);
+        var nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        var nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+        var front = (nz / nl) > 0.25;
+        if (cy >= lo && cy <= hi && front) band.push(p0, p1, p2);
+        else skull.push(p0, p1, p2);
+      }
+      if (band) darkenTris(body, band, 0.10);
       body.userData.splitDone = true;
     } catch (e) {
       warnOnce('head split', e);
     }
+  }
+
+  // The gold dome is the entire head at gameplay distance: the skin head sits inside
+  // it, so a band cut into the head mesh never shows. Cut the band into the dome's
+  // own triangles, centred on the eye meshes, front-facing only.
+  function cutHelmBand(model) {
+    var head = model.getObjectByName('Head');
+    if (!head) return null;
+    model.updateMatrixWorld(true);
+    var meshes = [];
+    head.traverse(function (o) {
+      if (!o.isMesh || !o.geometry || !o.geometry.index || Array.isArray(o.material)) return;
+      if (/crest/i.test(o.name)) return;
+      var p = o.parent, guard = 0;
+      while (p && guard++ < 4) { if (p.name === 'art.crest') return; p = p.parent; }
+      meshes.push(o);
+    });
+    if (!meshes.length) return null;
+    var V3 = head.position.constructor;
+    function wbox(o) {
+      var g = o.geometry, pos = g.attributes.position, m = o.matrixWorld, t = new V3();
+      var b = { x0: 1e9, y0: 1e9, z0: 1e9, x1: -1e9, y1: -1e9, z1: -1e9 };
+      for (var i = 0; i < pos.count; i++) {
+        t.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(m);
+        if (t.x < b.x0) b.x0 = t.x; if (t.x > b.x1) b.x1 = t.x;
+        if (t.y < b.y0) b.y0 = t.y; if (t.y > b.y1) b.y1 = t.y;
+        if (t.z < b.z0) b.z0 = t.z; if (t.z > b.z1) b.z1 = t.z;
+      }
+      return b;
+    }
+    var dome = null, domeBox = null;
+    for (var i = 0; i < meshes.length; i++) {
+      var o = meshes[i], b = wbox(o);
+      var tris = o.geometry.index.count / 3;
+      if (tris < 150) continue;
+      if (b.y1 < 1.70) continue;                       // the dome reaches the crown
+      if (b.y1 - b.y0 < 0.15) continue;
+      if (!dome || b.y1 > domeBox.y1) { dome = o; domeBox = b; }
+    }
+    if (!dome) return null;
+    var geo = dome.geometry;
+    var pos = geo.attributes.position, idx = geo.index, m = dome.matrixWorld;
+    // which way the face points, read off the shipped eye meshes
+    // the eye meshes carry their position in the vertices, not in their transform,
+    // so read their world bounding box rather than their object origin
+    var fwd = null, eyeY = domeBox.y0 + (domeBox.y1 - domeBox.y0) * 0.55;
+    var eyes = model.getObjectByName('Eyes');
+    if (eyes && eyes.geometry && eyes.geometry.attributes && eyes.geometry.attributes.position) {
+      var eb = wbox(eyes);
+      var cx = (domeBox.x0 + domeBox.x1) / 2, cz = (domeBox.z0 + domeBox.z1) / 2;
+      var ex = (eb.x0 + eb.x1) / 2, ez = (eb.z0 + eb.z1) / 2;
+      var dx = ex - cx, dz = ez - cz, dl = Math.sqrt(dx * dx + dz * dz) || 1;
+      fwd = [dx / dl, dz / dl];
+      eyeY = (eb.y0 + eb.y1) / 2;
+    }
+    if (!fwd) fwd = [0, -1];
+    var bh = (domeBox.y1 - domeBox.y0) * 0.16;
+    var lo = eyeY - bh * 0.5, hi = eyeY + bh * 0.5;
+    var cx2 = (domeBox.x0 + domeBox.x1) / 2, cz2 = (domeBox.z0 + domeBox.z1) / 2;
+    var rest = [], band = [], t = new V3(), u = new V3(), v = new V3(), n = new V3();
+    for (var j = 0; j < idx.count; j += 3) {
+      var a = idx.getX(j), b2 = idx.getX(j + 1), c = idx.getX(j + 2);
+      t.set(pos.getX(a), pos.getY(a), pos.getZ(a)).applyMatrix4(m);
+      u.set(pos.getX(b2), pos.getY(b2), pos.getZ(b2)).applyMatrix4(m);
+      v.set(pos.getX(c), pos.getY(c), pos.getZ(c)).applyMatrix4(m);
+      var cy = (t.y + u.y + v.y) / 3;
+      var hx = (t.x + u.x + v.x) / 3 - cx2, hz = (t.z + u.z + v.z) / 3 - cz2;
+      var hl = Math.sqrt(hx * hx + hz * hz) || 1;
+      var front = (hx / hl) * fwd[0] + (hz / hl) * fwd[1];
+      if (cy >= lo && cy <= hi && front > 0.30) band.push(a, b2, c);
+      else rest.push(a, b2, c);
+    }
+    if (band.length < 6) return 'too small';
+    darkenTris(dome, band, 0.12);
+    geo.userData.helmBand = true;
+    return band.length / 3;
+  }
+
+  // Darken a run of triangles by writing vertex colours. No extra material and no
+  // index surgery: a group whose material goes missing simply drops its triangles,
+  // which punches a hole in the mesh instead of shading it.
+  function darkenTris(mesh, tris, factor) {
+    var geo = mesh.geometry, pos = geo.attributes.position;
+    var col = geo.attributes.color;
+    if (!col) {
+      var n = pos.count, arr = new Float32Array(n * 3);
+      for (var i = 0; i < arr.length; i++) arr[i] = 1;
+      col = new (geo.attributes.normal.constructor)(arr, 3);
+      geo.setAttribute('color', col);
+    }
+    for (var j = 0; j < tris.length; j++) {
+      var v = tris[j];
+      col.setXYZ(v, factor, factor, factor);   // absolute, so a second pass is a no-op
+    }
+    col.needsUpdate = true;
+    var m = mesh.material;
+    if (m && !Array.isArray(m) && !m.vertexColors) { m.vertexColors = true; m.needsUpdate = true; }
+    return tris.length / 3;
   }
 
   // -------------------------------------------------------------- dressing
@@ -711,7 +824,48 @@
     model.userData.artProps = [];
   }
 
+  // Snapshot enough of the hero's dress to put it back if a pass throws half-way.
+  // Materials are mutated in place, so a failure would otherwise leave him in a
+  // tunic with no plate and no cape until the page reloads.
+  function snapshotHero(model) {
+    var snap = { mats: [], props: [] };
+    (model.userData.artProps || []).forEach(function (o) { snap.props.push([o, o.parent]); });
+    model.traverse(function (o) {
+      if (!o.isMesh || !o.material || Array.isArray(o.material)) return;
+      var m = o.material;
+      snap.mats.push([m, m.color ? m.color.getHex() : null, m.metalness, m.roughness, m.map || null, m.envMapIntensity, !!m.vertexColors]);
+    });
+    return snap;
+  }
+
+  function restoreHero(model, snap) {
+    snap.mats.forEach(function (r) {
+      var m = r[0];
+      if (r[1] !== null && m.color) m.color.setHex(r[1]);
+      if (r[2] !== undefined) m.metalness = r[2];
+      if (r[3] !== undefined) m.roughness = r[3];
+      m.map = r[4];
+      if (r[5] !== undefined) m.envMapIntensity = r[5];
+      m.vertexColors = r[6];
+      m.needsUpdate = true;
+    });
+    var keep = snap.props.map(function (p) { return p[0]; });
+    (model.userData.artProps || []).forEach(function (o) { if (keep.indexOf(o) < 0 && o.parent) o.parent.remove(o); });
+    snap.props.forEach(function (p) { if (!p[0].parent && p[1]) p[1].add(p[0]); });
+    model.userData.artProps = keep;
+  }
+
   function dressHero(classKey) {
+    var model = hero && hero.model;
+    var snap = model ? snapshotHero(model) : null;
+    try { return dressHeroPass(classKey); }
+    catch (e) {
+      if (model && snap) { try { restoreHero(model, snap); } catch (e2) { warnOnce('hero restore', e2); } }
+      throw e;
+    }
+  }
+
+  function dressHeroPass(classKey) {
     var def = CLASSES[classKey] || CLASSES.gold;
     var model = hero.model;
     MODEL = model;
@@ -731,6 +885,10 @@
       } catch (e) { warnOnce('cavity', e); }
     }
     try { restoreTextures(model); } catch (e) { if (window.console) console.warn('art: texture restore skipped', e); }
+    try {
+      var hb = cutHelmBand(model);
+      if (window.console) console.log('art: helm band ' + (typeof hb === 'number' ? hb + ' tris' : hb));
+    } catch (e) { warnOnce('helm band', e); }
 
     var kit = propKit(def, model);
     kit.userData.artProp = true;
@@ -972,17 +1130,29 @@
   }
 
   // ------------------------------------------------------------------- boot
-  function apply(classKey) {
-    if (!hero) return null;
-    var def = null;
-    try { def = dressHero(classKey || 'gold'); } catch (e) { warnOnce('hero dress', e); }
-    try { rimLights(); } catch (e) { warnOnce('rim lights', e); }
+  // Dress every enemy that exists right now. Room two's enemies spawn after boot,
+  // so this is also the entry point to call once a room is live.
+  function shapeEnemies(classKey) {
     var list = window.__enemies || [];
+    var variants = ['ghoul', 'ghoul', 'brute', 'wraith'];
+    var n = 0;
     for (var i = 0; i < list.length; i++) {
-      var variants = ['ghoul', 'ghoul', 'brute', 'wraith'];
-      try { shapeEnemy(list[i], variants[i % variants.length], i); } catch (e) { warnOnce('enemy ' + i, e); }
+      try { if (shapeEnemy(list[i], variants[i % variants.length], i)) n++; } catch (e) { warnOnce('enemy ' + i, e); }
     }
-    window.__art.current = classKey || 'gold';
+    return n;
+  }
+
+  function apply(classKey, opts) {
+    opts = opts || {};
+    var def = null;
+    if (!opts.enemiesOnly) {
+      if (!hero) return null;
+      try { def = dressHero(classKey || 'gold'); } catch (e) { warnOnce('hero dress', e); }
+      try { rimLights(); } catch (e) { warnOnce('rim lights', e); }
+    }
+    var n = shapeEnemies(classKey);
+    if (classKey) window.__art.current = classKey;
+    if (opts.enemiesOnly) return { enemies: n };
     return def ? { cls: def.ar, weapon: def.weapon } : null;
   }
 
@@ -1013,6 +1183,6 @@
     }, 100);
   }
 
-  window.__art = { classes: CLASSES, enemies: ENEMIES, apply: apply, boot: boot, ready: false, current: null };
+  window.__art = { classes: CLASSES, enemies: ENEMIES, apply: apply, shapeEnemies: shapeEnemies, boot: boot, ready: false, current: null };
   boot();
 })();
