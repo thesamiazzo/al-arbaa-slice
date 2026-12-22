@@ -95,6 +95,21 @@ export class Sound {
     if (!AC) return;
     let ctx;
     try { ctx = new AC({ latencyHint: 'interactive' }); } catch (e) { ctx = new AC(); }
+    this._attachCtx(ctx, false);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!this.ctx) return;
+        if (document.hidden) this.ctx.suspend().catch(() => {});
+        else this.ctx.resume().catch(() => {});
+      });
+    }
+    if (typeof window !== 'undefined') window.__audio = this;
+  }
+
+  // Builds the whole graph on a given context. `isolated` skips the sprite, the
+  // room tone and the score scheduler, so a single sound can be rendered offline
+  // and measured on its own.
+  _attachCtx(ctx, isolated) {
     this.ctx = ctx;
     const now = ctx.currentTime;
 
@@ -108,7 +123,7 @@ export class Sound {
     this.comp.attack.value = 0.004;
     this.comp.release.value = 0.22;
     this.master.connect(this.comp).connect(ctx.destination);
-    this.master.gain.linearRampToValueAtTime(0.9, now + 1.6);
+    this.master.gain.linearRampToValueAtTime(0.9, now + (isolated ? 0.02 : 1.6));
 
     // buses
     this.busSfx = this._bus(0.85);
@@ -117,7 +132,7 @@ export class Sound {
 
     // room: generated impulse, no download
     this.rev = ctx.createConvolver();
-    this.rev.buffer = this._impulse(2.6, 2.4);
+    this.rev.buffer = this._impulse(isolated ? 1.2 : 2.6, 2.4);
     this.revOut = ctx.createGain();
     this.revOut.gain.value = 0.5;
     this.rev.connect(this.revOut).connect(this.master);
@@ -131,6 +146,9 @@ export class Sound {
     const nd = this.noise.getChannelData(0);
     for (let i = 0; i < n; i++) nd[i] = Math.random() * 2 - 1;
 
+    this.stats_ = { sprite: 0, plays: 0, fallbacks: 0 };
+    if (isolated) { this.ready = true; return; }
+
     this._ambience();
     this.s.nextBeat = now + 0.2;
     this.s.nextDrip = now + rnd(1.2, 3);
@@ -140,15 +158,6 @@ export class Sound {
     this.s.sectionUntil = now + rnd(50, 75);
     this.ready = true;
     this._loadSprite();
-    this.stats_ = { sprite: 0, plays: 0, fallbacks: 0 };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (!this.ctx) return;
-        if (document.hidden) this.ctx.suspend().catch(() => {});
-        else this.ctx.resume().catch(() => {});
-      });
-    }
-    if (typeof window !== 'undefined') window.__audio = this;
   }
 
   _bus(gain) {
@@ -340,32 +349,145 @@ export class Sound {
     this._synthTone('sine', 70, 44, 0.3, 0.22, 0.02);
   }
 
-  growl() {
-    if (!this.ctx) return;
-    const ok = this._play(pick(['growl1', 'growl2', 'growl3']), { gain: 0.55, rate: rnd(0.82, 0.98), pan: rnd(-0.4, 0.4) });
-    if (!ok) {
-      const t = this.ctx.currentTime;
-      const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 62;
-      const lfo = this.ctx.createOscillator(); lfo.frequency.value = 17;
-      const lg = this.ctx.createGain(); lg.gain.value = 22;
-      lfo.connect(lg).connect(o.frequency);
-      const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 420;
-      const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.2, t + 0.06);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
-      o.connect(f).connect(g).connect(this.busSfx); g.connect(this.sendSfx);
-      o.start(t); lfo.start(t); o.stop(t + 0.7); lfo.stop(t + 0.7);
-    }
+  // ------------------------------------------------------------ creature voice
+  // Three creatures, three voices, all synthesised. Nothing downloaded, nothing
+  // that sounds like the same animal with the pitch moved.
+  //   ghoul  — wet, mid, hungry. A rasped breath with a body under it.
+  //   brute  — big and low. Chest, not throat: sub thump and a falling growl.
+  //   wraith — no low end at all. Cold air and two gliding tones in the dark.
+  _voiceFor(e) {
+    if (!e) return 'ghoul';
+    if (typeof e === 'string') return e;
+    const k = e.variant || e.kind;
+    if (k === 'brute' || k === 'wraith' || k === 'ghoul') return k;
+    // art.js dresses enemies by index: ['ghoul','ghoul','brute','wraith']
+    const list = (typeof window !== 'undefined' && window.__enemies) || [];
+    const i = list.indexOf(e);
+    return ['ghoul', 'ghoul', 'brute', 'wraith'][(i < 0 ? 0 : i) % 4];
   }
 
-  death() {
+  _breath(dur, type, freq, q, gain, delay) {
+    const ctx = this.ctx, t = ctx.currentTime + (delay || 0);
+    const s = ctx.createBufferSource();
+    s.buffer = this.noise; s.loop = true;
+    s.playbackRate.value = rnd(0.85, 1.15);
+    const f = ctx.createBiquadFilter();
+    f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + Math.min(0.12, dur * 0.3));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f).connect(g).connect(this.busSfx);
+    g.connect(this.sendSfx);
+    s.start(t); s.stop(t + dur + 0.05);
+    return { f, g, t };
+  }
+
+  _ghoulVoice(dying) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const dur = dying ? 0.85 : 0.55;
+    // the wet rasp: two narrow bands, the second answering the first
+    const a = this._breath(dur, 'bandpass', rnd(480, 640), 7, 0.32);
+    const wob = ctx.createOscillator(); wob.frequency.value = rnd(11, 17);
+    const wg = ctx.createGain(); wg.gain.value = 90;
+    wob.connect(wg).connect(a.f.frequency); wob.start(t); wob.stop(t + dur + 0.1);
+    this._breath(dur * 0.8, 'bandpass', rnd(1150, 1500), 9, 0.13, 0.05);
+    // the throat under it
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(rnd(100, 118), t);
+    o.frequency.exponentialRampToValueAtTime(dying ? 44 : 74, t + dur);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.26, t + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(lp).connect(g).connect(this.busSfx); g.connect(this.sendSfx);
+    o.start(t); o.stop(t + dur + 0.05);
+    if (dying) this._play('boom1', { gain: 0.5, rate: 0.9, delay: 0.45 });
+  }
+
+  _bruteVoice(dying) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const dur = dying ? 1.1 : 0.8;
+    // sub thump first: you feel the brute before you hear it
+    this._synthTone('sine', 84, 36, 0.3, 0.26, 0, this.busSfx);
+    // two detuned saws, low and falling, through a chest filter
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(340, t);
+    lp.frequency.exponentialRampToValueAtTime(160, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.3, t + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    lp.connect(g).connect(this.busSfx); g.connect(this.sendSfx);
+    for (const f0 of [58, 61.5]) {
+      const o = ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(dying ? 30 : 42, t + dur);
+      o.connect(lp); o.start(t); o.stop(t + dur + 0.05);
+    }
+    // a short breath so it is not pure tone
+    this._breath(dur * 0.7, 'bandpass', 240, 2.4, 0.06);
+    if (dying) this._play('boom1', { gain: 0.7, rate: 0.8, delay: 0.55 });
+  }
+
+  _wraithVoice(dying) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const dur = dying ? 1.9 : 1.25;
+    // cold air: high noise, no body at all
+    const air = this._breath(dur, 'highpass', 2300, 0.9, 0.17);
+    // two tones gliding down, slightly out of tune with each other
+    for (const [f0, f1, gn] of [[940, dying ? 360 : 540, 0.12], [1410, dying ? 500 : 700, 0.075]]) {
+      const o = ctx.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.9);
+      const vib = ctx.createOscillator(); vib.frequency.value = rnd(5, 7);
+      const vg = ctx.createGain(); vg.gain.value = f0 * 0.012;
+      vib.connect(vg).connect(o.frequency);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gn, t + 0.18);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(this.busSfx);
+      g.connect(this.sendSfx);
+      g.connect(this.rev);
+      o.start(t); vib.start(t); o.stop(t + dur + 0.05); vib.stop(t + dur + 0.05);
+    }
+    // a wraith does not fall to the floor, it thins out
+    if (dying) this._breath(1.4, 'highpass', 3200, 0.8, 0.1, 0.35);
+  }
+
+  // growl()/death() are called with no argument by the game loop, so when we
+  // are not handed the enemy we take the one the sound belongs to: for a death,
+  // the one that just died nearest the hero; for a growl, the one attacking.
+  _guessVoice(what) {
+    const list = (typeof window !== 'undefined' && window.__enemies) || [];
+    const hero = (typeof window !== 'undefined' && window.__hero) || null;
+    let best = null, bestD = 1e9;
+    for (const e of list) {
+      if (!e || !e.root) continue;
+      if (what === 'death' ? !(e.dead > 0) : e.dead > 0) continue;
+      if (what === 'growl' && e.attacking > 0) { best = e; bestD = -1; break; }
+      const d = hero ? e.root.position.distanceTo(hero.root.position) : 0;
+      if (d < bestD) { bestD = d; best = e; }
+    }
+    return best ? this._voiceFor(best) : 'ghoul';
+  }
+
+  growl(e) {
     if (!this.ctx) return;
-    const ok = this._play(pick(['growl2', 'growl3']), { gain: 0.7, rate: rnd(0.7, 0.8) });
-    if (!ok) this._synthTone('sawtooth', 140, 38, 0.9, 0.18);
-    // the body hitting the floor
-    this._play('boom1', { gain: 0.7, rate: 0.85, delay: 0.34 });
-    this._synthTone('sine', 90, 40, 0.5, 0.16, 0.34);
+    const kind = e ? this._voiceFor(e) : this._guessVoice('growl');
+    if (kind === 'wraith') return this._wraithVoice(false);
+    if (kind === 'brute') return this._bruteVoice(false);
+    return this._ghoulVoice(false);
+  }
+
+  death(e) {
+    if (!this.ctx) return;
+    const kind = e ? this._voiceFor(e) : this._guessVoice('death');
+    if (kind === 'wraith') return this._wraithVoice(true);
+    if (kind === 'brute') return this._bruteVoice(true);
+    return this._ghoulVoice(true);
   }
 
   loot(tier) {
@@ -433,6 +555,263 @@ export class Sound {
     this._synthTone('sine', 62, 41, 2.2, 0.24, 1.35, this.busMusic);
     this._synthTone('triangle', 293.66, 293.66, 1.6, 0.07, 1.5, this.busMusic);
     this._synthTone('triangle', 440.0, 440.0, 1.8, 0.05, 1.62, this.busMusic);
+  }
+
+  // ------------------------------------------------- telegraphs and payoffs
+  // One grammar for every new enemy: a wind-up rises and gets tighter, the
+  // release falls and lands. The player learns the grammar once and it works
+  // for all of them; the timbre is what tells them WHICH one is about to hit.
+  // windup(kind, ms) stretches to the real telegraph length the game gives it.
+  windup(kind, ms) {
+    if (!this.ctx) return;
+    const d = Math.max(0.12, Math.min(4, (ms || 700) / 1000));
+    switch (kind) {
+      case 'shielder': return this._windShield(d);
+      case 'charger': return this._windCharge(d);
+      case 'archer': return this._windBow(d);
+      case 'bolt': return this._windBolt(d);
+      case 'splitter': return this._windSplit(d);
+      case 'boss': return this._windBoss(d);
+      default: return this._windCharge(d);
+    }
+  }
+
+  release(kind) {
+    if (!this.ctx) return;
+    switch (kind) {
+      case 'shielder': return this._relShield();
+      case 'charger': return this._relCharge();
+      case 'archer': return this._relBow();
+      case 'bolt': return this._relBolt();
+      case 'splitter': return this._relSplit();
+      case 'boss': return this.bossPhase(1);
+      default: return this._relCharge();
+    }
+  }
+
+  // A wind-up must audibly RISE: a noise band sweeping up, with the gain
+  // climbing the whole way. Measured on the rendered sound, the centroid has to
+  // climb from the first third to the last, or the player cannot hear it coming.
+  _rise(dur, type, f0, f1, q, gain) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const s = ctx.createBufferSource(); s.buffer = this.noise; s.loop = true;
+    s.playbackRate.value = rnd(0.9, 1.1);
+    const f = ctx.createBiquadFilter();
+    f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(f0, t);
+    f.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + dur * 0.92);
+    g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.07);
+    s.connect(f).connect(g).connect(this.busSfx);
+    g.connect(this.sendSfx);
+    s.start(t); s.stop(t + dur + 0.1);
+    return { f, g, t };
+  }
+
+  // shielder: dull plate being turned, then the clang of a blow that does nothing
+  _windShield(d) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._rise(d, 'bandpass', 520, 1900, 2.6, 0.16);
+    for (const [f0, f1] of [[300, 380], [450, 570]]) {
+      const o = ctx.createOscillator(); o.type = 'triangle';
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.linearRampToValueAtTime(f1, t + d);
+      const trem = ctx.createOscillator(); trem.frequency.value = 7.5;
+      const tg = ctx.createGain(); tg.gain.value = f0 * 0.02;
+      trem.connect(tg).connect(o.frequency);
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1600;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.09, t + d * 0.9);
+      g.gain.linearRampToValueAtTime(0.0001, t + d + 0.07);
+      o.connect(lp).connect(g).connect(this.busSfx); g.connect(this.sendSfx);
+      o.start(t); trem.start(t); o.stop(t + d + 0.1); trem.stop(t + d + 0.1);
+    }
+  }
+
+  _relShield() {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._synthTone('triangle', 210, 150, 0.32, 0.52, 0, this.busSfx);
+    this._breath(0.24, 'bandpass', 900, 1.6, 0.3);
+    this._synthTone('sine', 120, 62, 0.26, 0.32, 0.005, this.busSfx);
+    this._play('steel2', { gain: 0.5, rate: 0.72 });
+  }
+
+  // charger: hooves getting faster and louder, under a rising rumble
+  _windCharge(d) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._rise(d, 'lowpass', 140, 520, 1.1, 0.22);
+    const steps = Math.max(3, Math.round(d * 7));
+    let when = t;
+    for (let i = 0; i < steps; i++) {
+      const k = i / steps;
+      const gap = d * (0.22 - 0.14 * k);
+      this._drum('dum', when, 0.22 + 0.4 * k);
+      when += gap;
+    }
+  }
+
+  _relCharge() {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._synthTone('sine', 96, 34, 0.55, 0.55, 0, this.busSfx);
+    const n = this._breath(0.5, 'lowpass', 520, 1.2, 0.46);
+    n.f.frequency.setValueAtTime(700, t);
+    n.f.frequency.exponentialRampToValueAtTime(180, t + 0.4);
+    this._play('heavy1', { gain: 1.0, rate: 0.78 });
+    this._breath(0.18, 'bandpass', 1800, 1.4, 0.2);
+  }
+
+  // archer: a string being drawn, then the snap and the arrow in the air
+  _windBow(d) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._rise(d, 'bandpass', 700, 2100, 5, 0.36);
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(160, t);
+    o.frequency.linearRampToValueAtTime(250, t + d);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.04, t + d * 0.9);
+    g.gain.linearRampToValueAtTime(0.0001, t + d + 0.05);
+    o.connect(lp).connect(g).connect(this.busSfx);
+    o.start(t); o.stop(t + d + 0.08);
+  }
+
+  _relBow() {
+    const ctx = this.ctx, t = ctx.currentTime;
+    // string snap
+    this._synthTone('triangle', 1240, 880, 0.1, 0.42, 0, this.busSfx);
+    this._breath(0.09, 'highpass', 2600, 0.9, 0.18);
+    // the arrow going away
+    const a = this._breath(0.3, 'bandpass', 900, 2.2, 0.2, 0.02);
+    a.f.frequency.setValueAtTime(700, t + 0.02);
+    a.f.frequency.exponentialRampToValueAtTime(2600, t + 0.28);
+  }
+
+  // wraith bolt: cold, inharmonic, and it rises the whole way it charges
+  _windBolt(d) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._rise(d, 'highpass', 1600, 4200, 0.9, 0.11);
+    for (const [f0, f1] of [[620, 760], [931, 1140], [1421, 1740]]) {
+      const o = ctx.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.linearRampToValueAtTime(f1, t + d);
+      const vib = ctx.createOscillator(); vib.frequency.value = 6.2;
+      const vg = ctx.createGain(); vg.gain.value = f0 * 0.01;
+      vib.connect(vg).connect(o.frequency);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.04, t + d * 0.9);
+      g.gain.linearRampToValueAtTime(0.0001, t + d + 0.08);
+      o.connect(g).connect(this.busSfx);
+      g.connect(this.sendSfx); g.connect(this.rev);
+      o.start(t); vib.start(t); o.stop(t + d + 0.1); vib.stop(t + d + 0.1);
+    }
+  }
+
+  _relBolt() {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const w = this._breath(0.4, 'highpass', 2400, 1.1, 0.27);
+    w.f.frequency.setValueAtTime(4200, t);
+    w.f.frequency.exponentialRampToValueAtTime(1400, t + 0.36);
+    this._synthTone('sine', 1180, 420, 0.35, 0.2, 0, this.busSfx);
+  }
+
+  // splitter: it tears in half and the halves are smaller, higher, quicker
+  _windSplit(d) {
+    this._rise(d, 'bandpass', 380, 1200, 4, 0.46);
+    this._rise(d, 'bandpass', 900, 2600, 8, 0.24);
+  }
+
+  _relSplit() {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const w = this._breath(0.35, 'bandpass', 560, 3.5, 0.26);
+    const am = ctx.createOscillator(); am.frequency.value = 23;
+    const ag = ctx.createGain(); ag.gain.value = 0.14;
+    am.connect(ag).connect(w.g.gain);
+    am.start(t); am.stop(t + 0.4);
+    this._synthTone('sine', 150, 70, 0.3, 0.26, 0, this.busSfx);
+    // two smaller voices leaving in opposite directions
+    this._ghoulVoice(false);
+    setTimeout(() => { try { this._ghoulVoice(false); } catch (e) {} }, 110);
+  }
+
+  // boss: the room itself winding up, low and wide
+  _windBoss(d) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._rise(d, 'lowpass', 90, 300, 1.2, 0.36);
+    this._rise(d, 'highpass', 1800, 5200, 0.8, 0.1);
+    this._synthTone('sawtooth', 40, 58, d, 0.19, 0, this.busMusic);
+  }
+
+  bossPhase(n) {
+    if (!this.ctx) return;
+    const phase = Math.max(1, Math.min(3, n || 1));
+    if (phase === 1) { this.boss(); return; }
+    const ctx = this.ctx, t = ctx.currentTime;
+    if (phase === 2) {
+      // a minor second against the root: the same creature, no longer in tune
+      for (const [f, gn] of [[58, 0.16], [61.5, 0.13], [87, 0.09]]) {
+        const o = ctx.createOscillator(); o.type = 'sawtooth';
+        o.frequency.setValueAtTime(f, t);
+        o.frequency.exponentialRampToValueAtTime(f * 0.82, t + 1.9);
+        const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 320;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(gn, t + 0.18);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 2.1);
+        o.connect(lp).connect(g).connect(this.busMusic); g.connect(this.sendMusic);
+        o.start(t); o.stop(t + 2.2);
+      }
+      this._drum('dum', t + 0.1, 1.1);
+      this._drum('dum', t + 0.42, 0.9);
+      // armour scraping as it turns: the phase change has to be audible on its own
+      this._rise(0.7, 'bandpass', 2200, 5400, 6, 0.16);
+      return;
+    }
+    // phase 3: a rising cluster over a heartbeat, the most pressure in the game
+    for (let i = 0; i < 4; i++) {
+      const f = 220 * Math.pow(2, i / 12) * (i % 2 ? 1.5 : 1);
+      const o = ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f * 0.5, t);
+      o.frequency.exponentialRampToValueAtTime(f, t + 1.6);
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f * 1.4; bp.Q.value = 3;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.09, t + 1.2);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.3);
+      o.connect(bp).connect(g).connect(this.busMusic); g.connect(this.sendMusic);
+      o.start(t); o.stop(t + 2.4);
+    }
+    this._drum('dum', t + 0.05, 1.2);
+    this._drum('dum', t + 0.34, 1.0);
+    this._drum('dum', t + 0.63, 1.2);
+    // and a high cluster on top: the last phase should not sound like the first
+    for (const f of [880, 1245, 1660]) {
+      const o = ctx.createOscillator(); o.type = 'triangle';
+      o.frequency.setValueAtTime(f * 0.6, t);
+      o.frequency.exponentialRampToValueAtTime(f, t + 1.5);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.05, t + 1.1);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.2);
+      o.connect(g).connect(this.busMusic); g.connect(this.sendMusic);
+      o.start(t); o.stop(t + 2.3);
+    }
+    this._rise(1.3, 'highpass', 2400, 6200, 0.8, 0.1);
+  }
+
+  // Kept for the systems team's existing pickup calls: sound.pluck(880, 0.06)
+  // is now a real coin chime instead of the old placeholder string.
+  pluck(freq, gain = 0.08) {
+    if (!this.ctx) return;
+    const f = Math.max(140, Math.min(3200, freq || 880));
+    const g = Math.min(0.22, gain * 2.4);
+    this._synthTone('triangle', f, f, 0.40, g, 0, this.busSfx);
+    this._synthTone('sine', f * 2, f * 2, 0.26, g * 0.45, 0.008, this.busSfx);
+    if (Math.random() < 0.55) this._synthTone('sine', f * 3.01, f * 3.01, 0.18, g * 0.22, 0.016, this.busSfx);
   }
 
   ui() {
