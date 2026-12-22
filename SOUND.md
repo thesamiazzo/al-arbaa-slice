@@ -33,13 +33,11 @@ Three creatures, three voices, all synthesised — no recording of a real animal
 
 The three are separated by design, not by volume: about 1.7 octaves between the brute and the ghoul's centroid, and another 3.2 to the wraith.
 
-
-
 The score is not a file. It is scheduled a fraction of a second ahead from a lookahead scheduler, and every part is chosen at play time: phrases are 3–7 notes from a random walk on the scale, with 2.6–7.5 s of silence between them; the chord centre moves every 46–78 s; the drum pattern only exists while enemies are alive. There is no bar to hear twice.
 
 ## Telegraphs, and the boss's three phases
 
-Built and measured, **not yet wired**: no enemy in the game triggers these yet. They exist so each new behaviour sounds like itself the day it lands, and so the grammar is decided once instead of six times.
+Built and measured, and wired for the enemies that exist: on the deployed page the shielder (650 ms), the archer (700 ms), the bolt (1000 ms) and the charger (900 ms) all call `windup(kind, ms)` at the start of the telegraph and `release(kind)` at the payoff. The splitter and the boss are in the game and do **not** call either yet; see "Boss and splitter" below for exactly what fires today. The grammar is decided once here instead of six times, so a new behaviour only has to call two functions.
 
 One grammar for all of them: a wind-up **rises** and gets tighter, the release **falls** and lands. The player learns that once and it works for every enemy; the timbre is what says which one is about to hit. `sound.windup(kind, ms)` stretches to whatever telegraph length the behaviour actually gives it, `sound.release(kind)` fires the payoff, `sound.bossPhase(1|2|3)` marks the boss's stages.
 
@@ -92,3 +90,24 @@ Story beats, without touching gameplay code: `window.ArbaaStory.beat('firstKill'
 - No voice acting. Narration is text.
 - No surface variety yet: stone only. Grass, water and wood need a second sprite when there is a second environment.
 - The three ogre and beast recordings in the sprite (growl1–3) are no longer used by any event; they stay in the sprite for a future fourth creature or a boss.
+
+## Boss and splitter, now that they exist
+
+Both are in the spawn table on the deployed page (boss 420 hp, `heavy`, `boss`; splitter 85 hp, `splitter`, and its death spawns two `small` splitters). Neither calls `windup` or `release`: their telegraph lengths are 1.15 s (boss) and 0.5 s (splitter), but the only `windup` call they ever produced was 900 ms, which is the charger's. So their telegraphs were silent, and their deaths all played the ghoul voice, because the game calls `death()` with no argument.
+
+Two of those three gaps close in `audio.js` alone, because the enemy object is already passed to `growl`:
+
+| Moment | What the game calls | What it sounds like now | Measured |
+|---|---|---|---|
+| Boss or brute winds up | `growl(enemy)`, `attacking` still 0 | the creature's long voice, falling | boss telegraph −10.4 dB, centroid 101 → 81 Hz, 0.33 s |
+| The same enemy swings | `growl(enemy)`, `attacking` 0.5 | a short bright bark, rising | −10.9 dB, centroid 166 → 1113 Hz, 0.12 s (3× shorter, an octave and a half brighter) |
+| Boss crosses half health | `enraged = true`, then `growl(enemy)` | the phase sound: everything drops an octave, three saws swell, a shriek over it | −5.1 dB, centroid 71 → 248 Hz, 0.65 s active; the loudest thing in the fight |
+| Splitter dies | `death()` — **no argument** | still the ghoul voice, and the tear does not play | the tear is built and measures −11.3 dB, centroid 180 → 715 Hz |
+
+The splitter tear needs one token from gameplay: `Ae.death(o)` instead of `Ae.death()`. It is the same enemy object the loop already holds, and passing it also fixes every other creature's death, which today all sound like a ghoul. Once that is in, a splitter death plays its own voice, then the tear, then the two halves leaving it.
+
+Still missing on the gameplay side, and not something audio can infer:
+
+- `sound.windup('boss', ms)` and `sound.release('boss')` on the boss's own telegraph and hit. Its wind-up is currently announced by `growl`, which is a voice, not a warning.
+- `sound.windup('splitter', ms)` and `sound.release('splitter')` on the splitter's attack, if it gets one.
+- A third phase has no code to hook: the only stage change in the game is the single `enraged` flag at half health. `bossPhase(3)` exists and is measured, waiting for a second threshold.
