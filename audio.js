@@ -876,13 +876,19 @@ export class Sound {
 
   // what finishing something sounds like: a hijaz cadence that rises and lands,
   // on the same pluck as the score, with the fight pushed back for it
+  // Safe for the game to call more than once: a repeat inside eight seconds is
+  // ignored, so a cleared state that fires on a loop does not stack cadences,
+  // and a cue that already played stops the watchdog from playing it again.
   victory() {
     if (!this.ctx) return;
     this._runEnd();
   }
 
   _runEnd() {
-    if (!this.ctx || this._runEnded) return;
+    if (!this.ctx) return;
+    const now0 = this.ctx.currentTime;
+    if (this._lastCue && now0 - this._lastCue < 8) return;
+    this._lastCue = now0;
     this._runEnded = true;
     const ctx = this.ctx, t = ctx.currentTime;
     // stop the score from writing over the ending; the fight is over, so the
