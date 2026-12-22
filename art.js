@@ -401,7 +401,12 @@
                    [-0.27, 0.08], [-0.26, 0.29]];
       }
       // no full-face trim plate: it covered the shield and read as white card
-      var field = part(dome(outline, 0.045, 0.030), mat(def, 'metalDark'));
+      // the dome faces the rear-quarter light the default camera looks from, so a
+      // metalness-1 surface there mirrors the brazier and blows out to near white;
+      // this one keeps its own matte-ish material so it holds a8812c at that angle
+      var fieldMat = mat(def, 'metalDark').clone();
+      fieldMat.metalness = 0.22; fieldMat.roughness = 0.74; fieldMat.envMapIntensity = 0.3;
+      var field = part(dome(outline, 0.045, 0.030), fieldMat);
       shield.add(field);
       var face = part(dome(outline.map(function (p) { return [p[0] * 0.90, p[1] * 0.90]; }), 0.05, 0.028), mat(def, 'cloth'));
       face.position.z = -0.07; shield.add(face);
@@ -569,8 +574,15 @@
           // metalness 1 on the shipped helm mirrors a bright environment and the
           // helmet's own crest piece renders white; keep the class colour instead
           if (hex === 0x2a2f33) { o.material.color.setHex(def.metalDark); o.material.metalness = 0.2; o.material.roughness = 0.6; }
-          else { o.material.color.setHex(def.metal); o.material.metalness = 0.15; o.material.roughness = 0.62; }
-          o.material.envMapIntensity = 0.2;
+          else {
+            // a bright gold under the brazier light clips to pure white on the dome;
+            // scale it down so the dome reads as a lit highlight instead of a hole
+            var hc = new K.Color(def.metal);
+            hc.r *= 0.866; hc.g *= 0.845; hc.b *= 0.72;
+            o.material.color.copy(hc);
+            o.material.metalness = 0.12; o.material.roughness = 0.7;
+          }
+          o.material.envMapIntensity = 0.15;
           o.material.map = null;
           o.material.needsUpdate = true;
         });
@@ -859,9 +871,9 @@
       var sh = new K.Group();
       [1, -1].forEach(function (s) {
         var p = part(sph(0.17, 10), mat(def, 'metalDark'));
-        p.position.set(s * 0.34, 1.42, 0); p.scale.set(1.15, 0.85, 1.05); sh.add(p);
+        p.position.set(s * 0.34, 0, 0); p.scale.set(1.15, 0.85, 1.05); sh.add(p);
         var spike = part(cone(0.05, 0.2, 6), mat(def, 'metal'));
-        spike.position.set(s * 0.36, 1.56, 0); spike.rotation.z = s * -0.35; sh.add(spike);
+        spike.position.set(s * 0.36, 0.14, 0); spike.rotation.z = s * -0.35; sh.add(spike);
       });
       if (spine) mount(spine, sh, [0, 1.42, 0], [0, 0, 0]);
       var club = new K.Group();
