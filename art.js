@@ -1131,8 +1131,21 @@
   var ENEMIES = {
     ghoul: { gem: 0x8dff7a, cloth: 0x2c3326, clothDark: 0x1b2018, metal: 0x3a4038, metalDark: 0x22271f, leather: 0x33291d, trim: 0x6f7a63, cape: 0x2a3324, weapon: 'claws' },
     brute: { gem: 0xff7a3c, cloth: 0x3a2a22, clothDark: 0x241a14, metal: 0x4a4038, metalDark: 0x2b241f, leather: 0x3a2b1d, trim: 0x8a7458, cape: 0x3a2a22, weapon: 'club' },
-    wraith: { gem: 0x66d8ff, cloth: 0x1a2230, clothDark: 0x0f1520, metal: 0x2b3444, metalDark: 0x1a2029, leather: 0x1d2530, trim: 0x5d7f96, cape: 0x1a2230, weapon: 'none' }
+    wraith: { gem: 0x66d8ff, cloth: 0x1a2230, clothDark: 0x0f1520, metal: 0x2b3444, metalDark: 0x1a2029, leather: 0x1d2530, trim: 0x5d7f96, cape: 0x1a2230, weapon: 'none' },
+    // the boss: cold iron with ember trim, so he is the only thing in the run
+    // that is neither the player's gold nor a creature's earth tone
+    warden: { gem: 0xff3a1e, cloth: 0x1c1b22, clothDark: 0x111014, metal: 0x35383f, metalDark: 0x191b20, leather: 0x241a14, trim: 0xb4471f, cape: 0x161318, bone: 0xd9cfb2, weapon: 'greatsword' }
   };
+
+  // First bone that exists, by any of its names: the hero and the enemy models
+  // in this build do not share a skeleton naming scheme.
+  function boneOf(model, names) {
+    for (var i = 0; i < names.length; i++) {
+      var b = model.getObjectByName(names[i]);
+      if (b) return b;
+    }
+    return null;
+  }
 
   function shapeEnemy(enemy, variantKey, index) {
     var def = ENEMIES[variantKey] || ENEMIES.ghoul;
@@ -1143,11 +1156,15 @@
     undress(model);
     dressBody(model, def);
 
-    var head = model.getObjectByName('Head');
-    var handR = model.getObjectByName('hand_r');
-    var handL = model.getObjectByName('hand_l');
-    var spine = model.getObjectByName('spine_02');
-    var pelvis = model.getObjectByName('pelvis');
+    // The enemy rig does not share the hero's bone names. It has Torso, Hips,
+    // FistL/FistR and no hand_r, hand_l, spine_02 or pelvis, so every lookup
+    // here used to come back null and every enemy prop (claws, clubs, robes,
+    // pauldrons, the boss's whole kit) silently failed to mount.
+    var head = boneOf(model, ['Head', 'head']);
+    var handR = boneOf(model, ['hand_r', 'FistR', 'Fist1R']);
+    var handL = boneOf(model, ['hand_l', 'FistL', 'Fist1L']);
+    var spine = boneOf(model, ['spine_03', 'spine_02', 'Torso', 'Abdomen']);
+    var pelvis = boneOf(model, ['pelvis', 'Hips']);
 
     // helmet and sword off: no player silhouette on an enemy.
     if (head) {
@@ -1156,8 +1173,14 @@
         c.visible = false;
       });
     }
-    var sw = model.getObjectByName('sword');
-    if (sw) sw.visible = false;
+    // the mesh is 'Warrior_Sword', not 'sword': an exact lookup missed it and
+    // every enemy in the run has been wearing the player's blade
+    model.traverse(function (o) { if (o.isMesh && /Sword/i.test(o.name)) o.visible = false; });
+    // the player's helm is parented to the root and follows the Head bone, so it
+    // is not a child of the head and survives the hide above: every enemy has
+    // been wearing the hero's crown. Take it off.
+    var playerHelm = model.getObjectByName('HeroHelm');
+    if (playerHelm) playerHelm.visible = false;
 
     var G = new K.Group();
     G.userData.artProp = true;
@@ -1178,37 +1201,23 @@
       eyeGlow.position.set(0.042, 0.0, 0.062); hornG.add(eyeGlow);
       var eyeGlow2 = eyeGlow.clone(); eyeGlow2.position.x = -0.042; hornG.add(eyeGlow2);
       if (head) mount(head, hornG, [hp.x, hp.y + 0.055, hp.z], [0, 0, 0]);
-      var claws = new K.Group();
-      [1, -1].forEach(function (s) {
-        var c = part(cone(0.018, 0.14, 5), mat(def, 'bone'));
-        c.position.set(s * 0.018, -0.045, 0.018); c.rotation.x = Math.PI * 0.55; claws.add(c);
-      });
       var rp = boneModelPos(handR), lp = boneModelPos(handL);
-      if (handR) mount(handR, claws.clone(), [rp.x, rp.y, rp.z], [0, 0, 0]);
-      if (handL) mount(handL, claws.clone(), [lp.x, lp.y, lp.z], [0, 0, 0]);
-      var sp2 = boneModelPos(spine);
-      var spikes = new K.Group();
-      for (var i = 0; i < 4; i++) {
-        var sp = part(cone(0.026, 0.11 + i * 0.02, 5), mat(def, 'bone'));
-        sp.position.set(0, -i * 0.11, 0.10); sp.rotation.x = 0.9; spikes.add(sp);
-      }
-      if (spine) mount(spine, spikes, [sp2.x, sp2.y + 0.04, sp2.z], [0, 0, 0]);
+      [handR, handL].forEach(function (hb, k) {
+        if (!hb) return;
+        var p = k === 0 ? rp : lp;
+        var c = part(cone(0.026, 0.2, 5), mat(def, 'bone'));
+        mount(hb, c, [p.x, p.y - 0.03, p.z + 0.03], [Math.PI * 0.55, 0, 0]);
+      });
       // Shoulder plates and bracers: a ghoul made of bare pale skin reads as an
       // unfinished mannequin next to the brute. Give it forged scrap armour.
+      // one plate per shoulder and nothing else: every extra mesh here is a draw
+      // call on a phone, and horns plus claws already carry this silhouette
       var gsh = new K.Group();
       [1, -1].forEach(function (s2) {
         var pl = part(sph(0.13, 9), mat(def, 'metalDark'));
         pl.position.set(s2 * 0.30, 0, 0); pl.scale.set(1.2, 0.8, 1.05); gsh.add(pl);
-        var sp3 = part(cone(0.04, 0.17, 6), mat(def, 'trim'));
-        sp3.position.set(s2 * 0.32, 0.13, 0); sp3.rotation.z = s2 * -0.3; gsh.add(sp3);
       });
       if (spine) mount(spine, gsh, [0, 1.42, 0], [0, 0, 0]);
-      ['lowerarm_l', 'lowerarm_r'].forEach(function (n) {
-        var b = model.getObjectByName(n); if (!b) return;
-        var bp = boneModelPos(b);
-        var br = part(cyl(0.052, 0.062, 0.19, 8), mat(def, 'metal'));
-        mount(b, br, [bp.x, bp.y, bp.z], [0, 0, 0]);
-      });
       // no soldier's kit: hood, pauldrons, bracers, belt and knee guards off
       model.traverse(function (o) {
         if (!o.isMesh) return;
@@ -1231,9 +1240,7 @@
       [1, -1].forEach(function (s) {
         var p = part(sph(0.18, 12), plateMat);
         p.position.set(s * 0.34, 0.02, 0); p.scale.set(1.15, 0.52, 1.08); sh.add(p);
-        var lip = part(torus(0.185, 0.022), mat(def, 'metal'));
-        lip.position.set(s * 0.34, -0.035, 0); lip.rotation.x = Math.PI / 2; lip.scale.set(1.1, 1, 1.02); sh.add(lip);
-        var spike = part(cone(0.045, 0.17, 6), mat(def, 'metal'));
+        var spike = part(cone(0.05, 0.19, 6), mat(def, 'metal'));
         spike.position.set(s * 0.36, 0.14, 0); spike.rotation.z = s * -0.35; sh.add(spike);
       });
       if (spine) mount(spine, sh, [0, 1.42, 0], [0, 0, 0]);
@@ -1242,14 +1249,10 @@
       handle.position.y = 0.3; club.add(handle);
       var headc = part(box(0.19, 0.24, 0.19), mat(def, 'metalDark'));
       headc.position.y = 0.82; club.add(headc);
-      for (var j = 0; j < 6; j++) {
-        var st = part(cone(0.035, 0.09, 5), mat(def, 'metal'));
-        var ang = j / 6 * Math.PI * 2;
-        st.position.set(Math.cos(ang) * 0.11, 0.82 + Math.sin(ang) * 0.13, 0);
-        st.rotation.z = ang - Math.PI / 2; club.add(st);
-      }
+      // a studded head was six more draw calls for a silhouette the head size
+      // already carries
       if (handR) mount(handR, club, [-0.6, 1.1, 0.14], [0.3, 0, 0.25]);
-    } else {
+    } else if (variantKey === 'wraith') {
       // wraith: no legs, long tattered robe, floats
       ['thigh_l', 'thigh_r', 'calf_l', 'calf_r'].forEach(function (n) {
         var b = model.getObjectByName(n); if (b) b.scale.set(1, 0.001, 1);
@@ -1267,6 +1270,8 @@
       });
       if (head) mount(head, hood, [0, 1.62, 0.03], [0, 0, 0]);
       enemy.root.position.y += 0.16;
+    } else if (variantKey === 'warden') {
+      bossShape(model, def, enemy, head, spine, handR, G);
     }
 
     // darker, colder skin for all enemies
@@ -1280,8 +1285,309 @@
     if (G.children.length) { G.userData.artProp = true; model.add(G); }
     if (variantKey === 'ghoul') lean(model, -0.20);
     else if (variantKey === 'brute') lean(model, -0.12);
+    else if (variantKey === 'warden') lean(model, -0.05);
     else lean(model, -0.04);
     return def;
+  }
+
+  // ------------------------------------------------------------- the boss
+  // The boss is the same rig as every other enemy, so the silhouette has to do
+  // all the work: a horned closed helm above the shoulder line, pauldrons wider
+  // than his body, a cape to the floor, and a greatsword standing over his head.
+  // Nothing here touches the rig's scale or his hit capsule: those are the lead's.
+  function bossShape(model, def, enemy, head, spine, handR, G) {
+    var hp = boneModelPos(head);
+    var sp = boneModelPos(spine);
+    var rp = boneModelPos(handR);
+
+    // no bare face: at boss size the empty face socket reads as a hole
+    model.traverse(function (o) { if (o.isMesh && /^Face$/.test(o.name)) o.visible = false; });
+
+    // Every material on this model carries the body's red texture map, so a
+    // clone of it stays red however dark its colour is. The boss's own iron has
+    // to drop the map to read as iron.
+    function bossMat(src, hex, metal, rough) {
+      var m2 = mat(def, src).clone();
+      m2.map = null;
+      m2.color.setHex(hex);
+      m2.metalness = metal;
+      m2.roughness = rough;
+      m2.emissive = new K.Color(0x000000);
+      m2.emissiveIntensity = 0;
+      m2.vertexColors = false;
+      m2.envMapIntensity = 0.45;
+      return m2;
+    }
+    var iron = bossMat('metalDark', 0x363c45, 0.45, 0.5);
+    var steel = bossMat('metal', 0x6a727c, 0.6, 0.3);
+    var ember = mat(def, 'gem').clone();
+    ember.map = null;
+    ember.emissive = new K.Color(0xff2a10);
+    ember.emissiveIntensity = 2.6;
+    ember.color.setHex(0xff6a2a);
+    var emberDim = mat(def, 'trim').clone();
+    emberDim.map = null;
+    emberDim.emissive = new K.Color(0x8c2a08);
+    emberDim.emissiveIntensity = 1.1;
+
+    // ---- closed helm: dome, brow, burning slits, crest, two horns
+    var helm = new K.Group();
+    var dome = part(sph(0.195, 14), iron);
+    dome.scale.set(1.06, 1.08, 1.06); helm.add(dome);
+    var brow = part(box(0.32, 0.06, 0.24), steel);
+    brow.position.set(0, 0.075, 0.045); helm.add(brow);
+    // The face has to read from four metres in the doorway, where a 3 cm slit is
+    // three pixels. So the eyes sit inside a dark visor band and are big enough
+    // and bright enough to be eyes rather than marks.
+    var visor = part(box(0.34, 0.10, 0.07), bossMat('metalDark', 0x101216, 0.6, 0.45));
+    visor.position.set(0, 0.005, 0.135); helm.add(visor);
+    var eyeGlow = ember.clone();
+    eyeGlow.emissiveIntensity = 4.2;
+    eyeGlow.color.setHex(0xff8a3a);
+    [1, -1].forEach(function (s) {
+      var slit = part(box(0.105, 0.048, 0.03), eyeGlow);
+      slit.position.set(s * 0.078, 0.008, 0.165); slit.rotation.z = s * -0.12; helm.add(slit);
+    });
+    // a jaw plate under the visor so the head is not one smooth dome
+    var jaw = part(box(0.26, 0.09, 0.08), iron);
+    jaw.position.set(0, -0.085, 0.115); helm.add(jaw);
+    var crest = part(box(0.028, 0.30, 0.26), iron);
+    crest.position.set(0, 0.24, -0.02); helm.add(crest);
+    var crestTip = part(cone(0.032, 0.18, 4), steel);
+    crestTip.position.set(0, 0.44, -0.02); helm.add(crestTip);
+    // iron horns, not bone: four pale spikes plus the crest read as a gold crown
+    // in the torchlight, which is the wrong story for this thing
+    [1, -1].forEach(function (s) {
+      var h1 = part(cone(0.062, 0.40, 7), steel);
+      h1.position.set(s * 0.145, 0.19, 0); h1.rotation.z = s * -0.8; h1.rotation.x = -0.12; helm.add(h1);
+    });
+    // the hero's own helm is 0.64 tall on this rig: at boss size a 1:1 copy
+    // leaves the body's skull poking out around it
+    helm.scale.setScalar(1.35);
+    if (head) mount(head, helm, [hp.x, hp.y + 0.02, hp.z], [0, 0, 0]);
+
+    // ---- shoulder line: two layered plates a side, each with three spikes
+    var pauld = new K.Group();
+    [1, -1].forEach(function (s) {
+      var p1 = part(sph(0.14, 12), iron);
+      p1.position.set(s * 0.29, 0.02, 0); p1.scale.set(1.15, 0.55, 1.15); pauld.add(p1);
+      var lip = part(torus(0.145, 0.02), emberDim);
+      lip.position.set(s * 0.30, -0.07, 0); lip.rotation.x = Math.PI / 2; lip.scale.set(1.2, 1, 1.1); pauld.add(lip);
+      [0, 1, 2].forEach(function (k) {
+        var sp1 = part(cone(0.03, 0.15 - k * 0.02, 6), steel);
+        sp1.position.set(s * (0.30 + k * 0.08), 0.11 - k * 0.012, -0.05 + k * 0.05);
+        sp1.rotation.z = s * (-0.55 - k * 0.12); pauld.add(sp1);
+      });
+    });
+    if (spine) mount(spine, pauld, [0, 1.44, 0], [0, 0, 0]);
+
+    // ---- chest core
+    if (spine) {
+      mount(spine, part(sph(0.055, 12), ember), [0, 1.28, 0.16], [0, 0, 0]);
+      var ring = part(torus(0.085, 0.014), emberDim);
+      ring.rotation.x = Math.PI / 2;
+      mount(spine, ring, [0, 1.28, 0.16], [Math.PI / 2, 0, 0]);
+    }
+
+    // ---- cape to the floor
+    if (spine) {
+      var cape = part(cloth(0.44, 0.76, 1.12, 9, 0.12, 0.05, 0.015), mat(def, 'cape'));
+      mount(spine, cape, [0, 1.50, -0.12], [0.1, 0, 0]);
+    }
+
+    // ---- greatsword planted point-down in front of him: built here rather than
+    // through propKit, whose hand mount did not survive the boss pose. The tip
+    // sits at the floor and the grip at his chest, so it stands taller than he is.
+    try {
+      var sw = new K.Group();
+      var blade = new K.Group();
+      var bladePts = [[0, 0], [0.085, 0.22], [0.105, 1.30], [0.07, 1.44], [0.035, 1.44],
+                      [-0.035, 1.44], [-0.07, 1.44], [-0.105, 1.30], [-0.085, 0.22]];
+      blade.add(part(prism(bladePts, 0.045), steel));
+      var fuller = part(box(0.026, 1.1, 0.02), emberDim);
+      fuller.position.set(0, 0.82, 0.026); blade.add(fuller);
+      var guard = part(box(0.52, 0.07, 0.10), emberDim);
+      guard.position.y = 1.48; blade.add(guard);
+      var grip = part(cyl(0.032, 0.034, 0.34, 8), bossMat('leather', 0x2a1d16, 0.05, 0.7));
+      grip.position.y = 1.67; blade.add(grip);
+      var pommel = part(sph(0.06, 8), emberDim);
+      pommel.position.y = 1.87; blade.add(pommel);
+      // 0.75 keeps the sword taller than he is without it covering his face
+      blade.scale.setScalar(0.75);
+      sw.add(blade);
+      if (spine) mount(spine, sw, [0.50, 0, 0.30], [0, 0, 0]);
+    } catch (e) { warnOnce('boss sword', e); }
+
+    // The engine tints the boss red on spawn. That pass lands after art's own
+    // pass in the shipped flow (measured on v127: iron 0x363c45 set by art is
+    // read back as 0x743132), so re-assert the palette once the spawn pass has
+    // finished. Two shots, because the room spawn and the tint are not ordered
+    // the same way on every entry.
+    var repaint = function () {
+      try {
+        iron.color.setHex(0x363c45); steel.color.setHex(0x6a727c);
+        ember.color.setHex(0xff6a2a); emberDim.color.setHex(0xb4471f);
+        var body = model.getObjectByName('Warrior_Body');
+        if (body && body.material && !Array.isArray(body.material) && body.material.color) {
+          body.material.color.setHex(def.cloth);
+        }
+      } catch (e) { }
+    };
+    setTimeout(repaint, 350);
+    setTimeout(repaint, 1200);
+
+    // ---- ground aura: two ember rings that ride with him
+    [[0.62, 0.03], [0.42, 0.02]].forEach(function (r) {
+      var aura = part(torus(r[0], r[1]), ember);
+      aura.rotation.x = Math.PI / 2;
+      aura.position.set(0, 0.02, 0);
+      G.add(aura);
+    });
+    return def;
+  }
+
+  // ------------------------------------------------------------------ arena
+  // The boss has to read as the end of the run before he moves, so the room he
+  // stands in is dressed as an arena: a dais under his feet, a ring of broken
+  // pillars, an ember light and a light shaft. It keys off where he actually
+  // stands, so it follows him into room three without touching the room builder.
+  function dressArena() {
+    var list = window.__enemies || [];
+    var boss = null;
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i] && list[i].cfg;
+      if (c && (c.boss || c.kind === 'boss') && list[i].root) { boss = list[i]; break; }
+    }
+    if (!boss) return null;
+    var root = boss.root;
+    var top = root; while (top.parent) top = top.parent;
+
+    var room = null, best = 1e9;
+    top.children.forEach(function (g) {
+      if (!g.isGroup || g === root || g.children.length < 30) return;
+      var d = Math.abs(g.position.x - root.position.x) + Math.abs(g.position.z - root.position.z);
+      if (d < best) { best = d; room = g; }
+    });
+    if (!room || best > 9) return null;
+    if (room.userData.arenaDressed) return 'already';
+    room.userData.arenaDressed = true;
+
+    var bx = root.position.x - room.position.x;
+    var bz = root.position.z - room.position.z;
+
+    // The room is 14 x 14 centred on the room group, its playable box is the
+    // middle +-6.2 (room three: x +-6.2, z 21.8 to 34.2), the entry is centred
+    // on the south wall, and collision is a box clamp with nothing else. So the
+    // rule here is: nothing solid inside the box, nothing at all inside the 4 m
+    // slam radius around the boss, and the entry lane stays clear. Everything
+    // that has to be seen but not walked into lives in the wall band.
+    var IN = 6.2;      // playable half-extent
+    var OUT = 6.62;    // wall band, just outside the playable box
+    var SLAM = 4.0;    // keep this radius around the boss empty
+    var LANE = 2.4;    // half-width of the entry lane on the south wall
+
+    // borrow the room's own stone and flame materials: already loaded, already
+    // the right colour family, no new texture
+    var stoneSrc = null, basicSrc = null, PL = null;
+    room.traverse(function (o) {
+      if (o.isMesh && o.material && !Array.isArray(o.material)) {
+        if (!stoneSrc && o.material.isMeshStandardMaterial && o.material.map) stoneSrc = o.material;
+        if (!basicSrc && o.material.isMeshBasicMaterial) basicSrc = o.material;
+      }
+    });
+    top.traverse(function (o) { if (!PL && o.isPointLight) PL = o.constructor; });
+
+    var stone = stoneSrc ? stoneSrc.clone() : null;
+    if (stone) { stone.color.setHex(0x7d848d); stone.roughness = 0.95; stone.metalness = 0.04; }
+    var dark = stoneSrc ? stoneSrc.clone() : null;
+    if (dark) { dark.color.setHex(0x4e545c); dark.roughness = 0.98; }
+    var emberMat = basicSrc ? basicSrc.clone() : null;
+    if (emberMat) {
+      emberMat.color.setHex(0xff7a30);
+      emberMat.transparent = true; emberMat.opacity = 0.55;
+      emberMat.depthWrite = false; emberMat.side = 2;
+    }
+
+    var A = new K.Group();
+    A.userData.artProp = true;
+    A.name = 'Arena';
+
+    // ---- floor inlay: flush, so the player walks over it and never into it
+    var inlay = part(cyl(4.6, 4.6, 0.02, 40), dark || stone);
+    inlay.position.set(bx, 0.012, bz);
+    inlay.castShadow = false; inlay.receiveShadow = true;
+    A.add(inlay);
+
+    if (emberMat) {
+      [[3.9, 0.055], [3.35, 0.03], [1.15, 0.04]].forEach(function (r) {
+        var ring = part(torus(r[0], r[1]), emberMat);
+        ring.rotation.x = Math.PI / 2;
+        ring.position.set(bx, 0.03, bz);
+        ring.castShadow = false;
+        A.add(ring);
+      });
+      // entry threshold, flush, marking the approach without blocking it
+      [1, -1].forEach(function (s) {
+        var bar = part(box(0.16, 0.02, 2.2), emberMat);
+        bar.position.set(s * 2.1, 0.03, -IN + 0.35);
+        bar.castShadow = false;
+        A.add(bar);
+      });
+    }
+
+    // ---- pillars live in the wall band only: outside the playable box, and
+    // never in the entry lane or inside the slam radius
+    var spots = [];
+    [-4.4, 0, 4.4].forEach(function (z) { spots.push([-OUT, z]); spots.push([OUT, z]); });
+    [0].forEach(function (x) { spots.push([x, OUT]); });
+    [-4.6, 4.6].forEach(function (x) { spots.push([x, -OUT]); });   // entry wall, lane kept clear
+    spots.forEach(function (sp, k) {
+      var px = sp[0], pz = sp[1];
+      if (Math.abs(px) < LANE && pz < 0) return;                     // entry lane
+      var dx = px - bx, dz = pz - bz;
+      if (Math.sqrt(dx * dx + dz * dz) < SLAM) return;               // slam radius
+      var h = 2.5 + (k % 3) * 0.45;
+      var col = part(cyl(0.26, 0.32, h, 8), dark || stone);
+      col.position.set(px, h / 2, pz);
+      A.add(col);
+      var cap = part(box(0.86, 0.16, 0.86), dark || stone);
+      cap.position.set(px, h + 0.08, pz);
+      A.add(cap);
+      if (emberMat && (k === 1 || k === 3)) {
+        var bowl = part(cyl(0.3, 0.18, 0.18, 10), dark || stone);
+        bowl.position.set(px, h + 0.24, pz);
+        A.add(bowl);
+        var flame = part(cone(0.16, 0.42, 7), emberMat);
+        flame.position.set(px, h + 0.52, pz);
+        flame.castShadow = false;
+        A.add(flame);
+      }
+    });
+
+    // ---- light shaft: no collision, so it can stand over the boss
+    if (emberMat) {
+      var shaftMat = emberMat.clone();
+      shaftMat.opacity = 0.06;
+      shaftMat.blending = 2;      // additive
+      var shaft = part(cyl(1.9, 3.0, 6.4, 18), shaftMat);
+      shaft.position.set(bx, 3.2, bz);
+      shaft.castShadow = false;
+      A.add(shaft);
+    }
+
+    // a dim ember light high above him: enough to warm the inlay, not enough to
+    // paint the boss orange (the engine already tints him at spawn)
+    if (PL) {
+      var pl = new PL(0xffb877, 5, 15, 2);
+      pl.position.set(bx, 4.4, bz);
+      A.add(pl);
+    }
+
+    room.add(A);
+    // the inlay is 2 cm: lift him by exactly that so he is not sunk in it
+    root.position.y += 0.02;
+    if (window.console) console.log('art: arena dressed at ' + bx.toFixed(1) + ',' + bz.toFixed(1));
+    return { x: bx, z: bz };
   }
 
   // Tilt a whole model forward from its own root, so a crouched enemy reads as
@@ -1317,8 +1623,13 @@
     var variants = ['ghoul', 'ghoul', 'brute', 'wraith'];
     var n = 0;
     for (var i = 0; i < list.length; i++) {
-      try { if (shapeEnemy(list[i], variants[i % variants.length], i)) n++; } catch (e) { warnOnce('enemy ' + i, e); }
+      // the boss is picked by what he is, not by where he sits in the spawn list:
+      // his index moves every time a room is rebuilt
+      var cfg = list[i] && list[i].cfg;
+      var key = (cfg && (cfg.boss || cfg.kind === 'boss')) ? 'warden' : variants[i % variants.length];
+      try { if (shapeEnemy(list[i], key, i)) n++; } catch (e) { warnOnce('enemy ' + i, e); }
     }
+    try { dressArena(); } catch (e) { warnOnce('arena', e); }
     return n;
   }
 
@@ -1363,6 +1674,6 @@
     }, 100);
   }
 
-  window.__art = { classes: CLASSES, enemies: ENEMIES, apply: apply, shapeEnemies: shapeEnemies, boot: boot, ready: false, current: null };
+  window.__art = { classes: CLASSES, enemies: ENEMIES, apply: apply, shapeEnemies: shapeEnemies, dressArena: dressArena, boot: boot, ready: false, current: null };
   boot();
 })();
