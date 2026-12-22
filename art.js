@@ -579,7 +579,7 @@
             // a bright gold under the brazier light clips to pure white on the dome;
             // scale it down so the dome reads as a lit highlight instead of a hole
             var hc = new K.Color(def.metal);
-            hc.r *= 0.77; hc.g *= 0.75; hc.b *= 0.62;
+            hc.r *= 0.42; hc.g *= 0.40; hc.b *= 0.28;
             o.material.color.copy(hc);
             o.material.metalness = 0.12; o.material.roughness = 0.7;
           }
@@ -773,7 +773,7 @@
       eyeY = (eb.y0 + eb.y1) / 2;
     }
     if (!fwd) fwd = [0, -1];
-    var bh = (domeBox.y1 - domeBox.y0) * 0.16;
+    var bh = (domeBox.y1 - domeBox.y0) * 0.21;
     var lo = eyeY - bh * 0.5, hi = eyeY + bh * 0.5;
     var cx2 = (domeBox.x0 + domeBox.x1) / 2, cz2 = (domeBox.z0 + domeBox.z1) / 2;
     var rest = [], band = [], t = new V3(), u = new V3(), v = new V3(), n = new V3();
@@ -790,7 +790,7 @@
       else rest.push(a, b2, c);
     }
     if (band.length < 6) return 'too small';
-    darkenTris(dome, band, 0.12);
+    darkenTris(dome, band, 0.03);
     geo.userData.helmBand = true;
     return band.length / 3;
   }
