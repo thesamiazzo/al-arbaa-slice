@@ -23,7 +23,7 @@
   // cloth = gambeson/tabard, clothDark = trousers, leather = straps/boots,
   // trim = bright edge metal, gem = single saturated accent, cape/plume = cloth.
   var CLASSES = {
-    gold: { ar: 'الفارس الذهبي', metal: 0xf7d264, metalDark: 0x8a6a1e, cloth: 0x2f3272, clothDark: 0x1b1d47,
+    gold: { ar: 'الفارس الذهبي', metal: 0xf7d264, metalDark: 0x8a6a1e, cloth: 0x2a2320, clothDark: 0x1a1714,
       leather: 0x3a2817, trim: 0xfff2c4, gem: 0x6ae8f2, cape: 0x252c1d, plume: 0xf6f2e6,
       weapon: 'swordshield', silhouette: 'plume+cape+kiteshield', cavity: 0.88 },
     blue: { ar: 'الفارس الأزرق', metal: 0xc6d5e6, metalDark: 0x7d92ad, cloth: 0x1e4177, clothDark: 0x122a4d,
@@ -251,12 +251,24 @@
       m.color.setHex(def.metal); m.metalness = 0.35; m.roughness = 0.45; m.envMapIntensity = 0.35;
     }
     else if (role === 'crestDark') {
-      m.color.setHex(def.metalDark); m.metalness = 0.35; m.roughness = 0.5; m.envMapIntensity = 0.3;
+      m.color.setHex(def.metalDark); m.metalness = 0.16; m.roughness = 0.66; m.envMapIntensity = 0.22;
+    }
+    else if (role === 'visorDark') {
+      m.color.setHex(0x14100c); m.metalness = 0.05; m.roughness = 0.88; m.envMapIntensity = 0.08;
     }
     else if (role === 'plume') { m.color.setHex(def.plume || 0xf0ece0); m.metalness = 0; m.roughness = 0.95; }
     else if (role === 'gem') {
       m.color.setHex(def.gem); m.metalness = 0.1; m.roughness = 0.2;
       m.emissive = new K.Color(def.gem); m.emissiveIntensity = 1.35;
+    }
+    else if (role === 'steel') {
+      // plate that reads as steel without mirroring the environment: metalness 1
+      // turns a flat breastplate into a white panel under the room's key light
+      m.color.setHex(0x4a5058); m.metalness = 0.12; m.roughness = 0.74; m.envMapIntensity = 0.25;
+    }
+    else if (role === 'eyeGlow') {
+      m.color.setHex(0xff5a18); m.metalness = 0; m.roughness = 0.5;
+      m.emissive = new K.Color(0xff3c10); m.emissiveIntensity = 1.2;
     }
     else if (role === 'skin') { m.color.setHex(0xe9b98d); m.metalness = 0; m.roughness = 0.62; }
     else if (role === 'hair') { m.color.setHex(0x241a12); m.metalness = 0; m.roughness = 0.7; }
@@ -532,6 +544,18 @@
   // ------------------------------------------------------- body materials
   function roleOf(name) {
     if (!name) return null;
+    // the rebuilt knight (hero_knight.glb): every mesh is named Knight_<Role>_<part>
+    if (/^Knight_Gold_/.test(name)) return 'crestMetal';   // gold that does not turn white
+    if (/^Knight_GoldDark_Helm_/.test(name)) return 'visorDark';  // lower helm = visor, not bronze
+    if (/^Knight_GoldDark_/.test(name)) return 'crestDark';
+    if (/^Knight_Steel_/.test(name)) return 'steel';
+    if (/^Knight_Cloth_/.test(name)) return 'clothDark';
+    if (/^Knight_Leather_/.test(name)) return 'leather';
+    if (/^Knight_Visor_/.test(name)) return null;          // its own near-black material
+    if (/^Knight_Eye_/.test(name)) return 'eyeGlow';
+    if (/^Knight_Body_/.test(name)) return 'clothDark';   // padded under-layer the plates sit on
+    if (/^Knight_Skin_/.test(name)) return 'skin';         // neck and skull under the helm
+    if (/^SuperHero_Male/.test(name)) return 'clothDark';
     if (/Eyebrow/.test(name)) return 'hair';
     if (/Eyes/.test(name)) return 'eye';
     if (/Hood/.test(name)) return 'cloth';
@@ -1061,14 +1085,19 @@
     }
     try { restoreTextures(model); } catch (e) { if (window.console) console.warn('art: texture restore skipped', e); }
     try { var sh = shadowHead(model); if (window.console) console.log('art: head shadow ' + sh); } catch (e) { warnOnce('head shadow', e); }
-    try {
-      var dh = dressHelm(model);
-      if (window.console) console.log('art: helm ' + dh);
-    } catch (e) { warnOnce('helm eyes', e); }
-    try {
-      var hb = cutHelmBand(model);
-      if (window.console) console.log('art: helm band ' + (typeof hb === 'number' ? hb + ' tris' : hb));
-    } catch (e) { warnOnce('helm band', e); }
+    // The rebuilt knight carries its own helm, gorget and arm plates in the GLB.
+    // Building the old kit on top of it is what put a gold blob on his shoulders.
+    var v2 = !!(model.getObjectByName('Knight_Gold_Helm_Cap') || model.getObjectByName('Knight_Steel_Cuirass'));
+    if (!v2) {
+      try {
+        var dh = dressHelm(model);
+        if (window.console) console.log('art: helm ' + dh);
+      } catch (e) { warnOnce('helm eyes', e); }
+      try {
+        var hb = cutHelmBand(model);
+        if (window.console) console.log('art: helm band ' + (typeof hb === 'number' ? hb + ' tris' : hb));
+      } catch (e) { warnOnce('helm band', e); }
+    }
 
     var kit = propKit(def, model);
     kit.userData.artProp = true;
@@ -1077,7 +1106,7 @@
     var spine = model.getObjectByName('spine_03');
     var head = model.getObjectByName('Head');
 
-    if (def.weapon !== 'bow' && def.weapon !== 'staff') {
+    if (!v2 && def.weapon !== 'bow' && def.weapon !== 'staff') {
       ['upperarm_l', 'upperarm_r'].forEach(function (bn) {
         var b = model.getObjectByName(bn);
         if (!b) return;
@@ -1123,7 +1152,7 @@
     if (forearm) mount(forearm, kit.userData.offhand, [fa.x + outX * 0.22, fa.y + 0.16, fa.z + 0.38], [0.9, 2.08 + outX * 0.26, 0]);
     else if (handL) mount(handL, kit.userData.offhand, [lp.x - 0.02, lp.y - 0.02, lp.z - 0.10], [-0.06, 0.30, 0]);
     if (spine) mount(spine, kit.userData.back, [sp.x, sp.y + 0.19, sp.z - 0.23], [-0.16, 0, 0]);
-    if (head && !model.getObjectByName('HeroHelm')) mount(head, kit.userData.head, [hp.x, hp.y + 0.12, hp.z + 0.01], [0, 0, 0]);
+    if (!v2 && head && !model.getObjectByName('HeroHelm')) mount(head, kit.userData.head, [hp.x, hp.y + 0.12, hp.z + 0.01], [0, 0, 0]);
     return def;
   }
 
@@ -1339,14 +1368,24 @@
     // The face has to read from four metres in the doorway, where a 3 cm slit is
     // three pixels. So the eyes sit inside a dark visor band and are big enough
     // and bright enough to be eyes rather than marks.
-    var visor = part(box(0.34, 0.10, 0.07), bossMat('metalDark', 0x101216, 0.6, 0.45));
+    // matte, near-black and not metal: a polished band picks up the camera-side
+    // key light and turns into a pale panel, which is exactly what happened on
+    // the built page in v148
+    var visorMat = bossMat('metalDark', 0x0a0b0e, 0.05, 0.94);
+    visorMat.envMapIntensity = 0.08;
+    var visor = part(box(0.34, 0.105, 0.07), visorMat);
     visor.position.set(0, 0.005, 0.135); helm.add(visor);
     var eyeGlow = ember.clone();
-    eyeGlow.emissiveIntensity = 4.2;
-    eyeGlow.color.setHex(0xff8a3a);
+    // orange-hot, not white: a pale emissive clips to cream in tone mapping and
+    // the slits then read as two paper strips instead of embers
+    eyeGlow.emissive = new K.Color(0xff1204);
+    eyeGlow.emissiveIntensity = 1.2;
+    eyeGlow.color.setHex(0xff3c10);
     [1, -1].forEach(function (s) {
-      var slit = part(box(0.105, 0.048, 0.03), eyeGlow);
-      slit.position.set(s * 0.078, 0.008, 0.165); slit.rotation.z = s * -0.12; helm.add(slit);
+      // proud of the band by 2 cm: buried inside it, the eyes read as dark marks
+      // instead of light, which is what the built page showed
+      var slit = part(box(0.11, 0.05, 0.035), eyeGlow);
+      slit.position.set(s * 0.078, 0.008, 0.196); slit.rotation.z = s * -0.12; helm.add(slit);
     });
     // a jaw plate under the visor so the head is not one smooth dome
     var jaw = part(box(0.26, 0.09, 0.08), iron);
