@@ -4053,10 +4053,93 @@ three/build/three.module.js:
     return best;
   }
 
+  // ------------------------------------------------------- target panel
+  // Aura Kingdom announces the selected enemy twice: a floating plate over the
+  // creature and a fixed bar at the top of the screen. The game's own floating
+  // bar is wired to the first enemy in the array rather than to the one you are
+  // fighting, so it is hidden and this panel carries the read.
+  var TGT = { id: null, hp: {}, until: 0 };
+  var tpanel = null, tName = null, tChip = null, tFill = null, tPct = null,
+      tRageWrap = null, tRageFill = null, tRageTxt = null;
+
+  var KIND_NAME = {
+    boss: 'غول الكهف',
+    shield: 'حامل الدرع',
+    charge: 'الهادم',
+    archer: 'الرامي',
+    wraith: 'الطيف',
+    splitter: 'الشقيقة',
+    small: 'الشقيقة',
+    heavy: 'الضخم'
+  };
+
+  function enemyKind(e) {
+    var k = (e && e.cfg && e.cfg.kind) || '';
+    return KIND_NAME[k] || 'غول الكهف';
+  }
+  function enemyId(e) {
+    return e && e.root ? e.root.uuid : null;
+  }
+
+  // the target is whatever the hero just hurt; otherwise the nearest living enemy
+  function updateTarget() {
+    var en = W.__enemies || [], h = W.__hero, now = performance.now();
+    if (!h) return null;
+    var seen = {}, best = null, bd = 1e9;
+    for (var i = 0; i < en.length; i++) {
+      var e = en[i];
+      if (!e || !e.root) continue;
+      var id = enemyId(e);
+      seen[id] = 1;
+      var prev = TGT.hp[id];
+      if (prev !== undefined && e.hp < prev - 0.5 && e.dead <= 0) {
+        TGT.id = id; TGT.until = now + 6000;
+      }
+      TGT.hp[id] = e.hp;
+      if (e.dead <= 0 && e.hp > 0) {
+        var d = Math.hypot(e.root.position.x - h.root.position.x, e.root.position.z - h.root.position.z);
+        if (d < bd) { bd = d; best = e; }
+      }
+    }
+    var cur = null;
+    for (var j = 0; j < en.length; j++) if (enemyId(en[j]) === TGT.id) cur = en[j];
+    if (!cur || cur.dead > 0 || cur.hp <= 0 || now > TGT.until) cur = null;
+    if (!cur && AUTO.on && AUTO.target && AUTO.target.dead <= 0 && AUTO.target.hp > 0) {
+      cur = AUTO.target; TGT.id = enemyId(cur); TGT.until = now + 1200;
+    }
+    if (!cur) { TGT.id = null; return null; }
+    return cur;
+  }
+
+  function paintTarget() {
+    if (!tpanel) return;
+    var e = updateTarget();
+    if (!e) { tpanel.style.opacity = '0'; return; }
+    var boss = !!(e.cfg && e.cfg.boss);
+    tpanel.style.opacity = '1';
+    tpanel.classList.toggle('boss', boss);
+    tName.textContent = enemyKind(e);
+    tChip.textContent = boss ? 'زعيم' : 'عادي';
+    var pct = Math.max(0, Math.min(1, e.hp / (e.maxHp || 1)));
+    tFill.style.width = (pct * 100).toFixed(1) + '%';
+    tPct.textContent = Math.round(pct * 100) + '%';
+    if (boss) {
+      // second bar: how close the boss is to enraging at half health
+      tRageWrap.style.display = 'block';
+      var rage = Math.max(0, Math.min(1, (1 - pct) / 0.5));
+      tRageFill.style.width = (rage * 100).toFixed(1) + '%';
+      tRageTxt.textContent = pct <= 0.5 ? 'غاضب' : 'الغضب';
+      tRageWrap.classList.toggle('hot', pct <= 0.5);
+    } else {
+      tRageWrap.style.display = 'none';
+    }
+  }
+
   function tick() {
     var h = W.__hero, u = ui(), sys = W.__sys;
     if (!h || !u || !sys) return;
     syncBuiltin();
+    paintTarget();
     if (!AUTO.on || sys.paused || (sys.probe && sys.probe().open)) { stopDrive(); hideMarker(); return; }
     if (performance.now() - AUTO.manualT < 700) { hideMarker(); return; }   // the player is steering
     var t = pickTarget();
@@ -4109,7 +4192,24 @@ three/build/three.module.js:
       '#patch-auto .dot{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.35)}',
       '#patch-target{position:fixed;left:0;top:0;z-index:39;pointer-events:none;color:#ffd479;font:700 18px/1 system-ui;',
       'text-shadow:0 2px 6px #000;opacity:0;transition:opacity .12s}',
-      '#app{pointer-events:none}'
+      '#app{pointer-events:none}',
+      '.mbar{display:none!important}',
+      '#patch-target-panel{position:fixed;left:50%;top:74px;transform:translateX(-50%);z-index:41;width:min(184px,47vw);',
+      'padding:6px 9px 7px;border-radius:11px;background:rgba(8,16,12,.66);border:1px solid rgba(217,180,90,.42);',
+      'box-shadow:0 6px 18px rgba(0,0,0,.45);opacity:0;transition:opacity .18s;pointer-events:none;direction:rtl}',
+      '#patch-target-panel.boss{border-color:rgba(255,120,90,.65)}',
+      '#patch-target-panel .tp-top{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px}',
+      '#patch-target-panel .tp-name{font:700 12px/1 system-ui,sans-serif;color:#ffe6b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '#patch-target-panel .tp-chip{font:700 9px/1 system-ui,sans-serif;color:#2b1c05;background:#d9b45a;border-radius:8px;padding:2px 5px}',
+      '#patch-target-panel.boss .tp-chip{background:#ff9a7a}',
+      '#patch-target-panel .tp-bar{height:8px;border-radius:5px;background:rgba(0,0,0,.6);border:1px solid rgba(217,180,90,.35);overflow:hidden}',
+      '#patch-target-panel .tp-bar i{display:block;height:100%;width:100%;background:linear-gradient(180deg,#ff9a7a,#b3382a);transition:width .12s linear}',
+      '#patch-target-panel .tp-rage{display:none;margin-top:4px}',
+      '#patch-target-panel .tp-rage .lbl{font:600 8px/1 system-ui,sans-serif;color:#ffd479;margin-bottom:2px}',
+      '#patch-target-panel .tp-rage .tp-bar{height:4px}',
+      '#patch-target-panel .tp-rage .tp-bar i{background:linear-gradient(90deg,#8a6a1f,#ffd479)}',
+      '#patch-target-panel .tp-rage.hot .tp-bar i{background:linear-gradient(90deg,#ff5a3c,#ffd479)}',
+      '#patch-target-panel .tp-pct{font:600 9px/1 ui-monospace,monospace;color:#ffd9a0;text-align:left;margin-top:3px}'
     ].join('');
     document.head.appendChild(s);
   }
@@ -4141,6 +4241,21 @@ three/build/three.module.js:
     marker.id = 'patch-target';
     marker.textContent = '▼';
     document.body.appendChild(marker);
+    tpanel = document.createElement('div');
+    tpanel.id = 'patch-target-panel';
+    tpanel.innerHTML =
+      '<div class="tp-top"><span class="tp-name"></span><span class="tp-chip"></span></div>' +
+      '<div class="tp-bar"><i></i></div>' +
+      '<div class="tp-rage"><div class="lbl">الغضب</div><div class="tp-bar"><i></i></div></div>' +
+      '<div class="tp-pct"></div>';
+    document.body.appendChild(tpanel);
+    tName = tpanel.querySelector('.tp-name');
+    tChip = tpanel.querySelector('.tp-chip');
+    tFill = tpanel.querySelector('.tp-bar i');
+    tPct = tpanel.querySelector('.tp-pct');
+    tRageWrap = tpanel.querySelector('.tp-rage');
+    tRageFill = tpanel.querySelector('.tp-rage .tp-bar i');
+    tRageTxt = tpanel.querySelector('.tp-rage .lbl');
     var joy = document.querySelector('.joy');
     if (joy) {
       ['touchstart', 'pointerdown'].forEach(function (ev) {
