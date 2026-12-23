@@ -4152,6 +4152,7 @@ three/build/three.module.js:
     if (!h || !u || !sys) return;
     syncBuiltin();
     if (syncChrome()) { stopDrive(); return; }
+    detectHits();
     paintTarget();
     if (!AUTO.on || sys.paused || (sys.probe && sys.probe().open)) { stopDrive(); hideMarker(); return; }
     if (performance.now() - AUTO.manualT < 700) { hideMarker(); return; }   // the player is steering
@@ -4177,6 +4178,55 @@ three/build/three.module.js:
       stopDrive();
       AUTO.lastPos = null; AUTO.stuckT = 0;
       if (h.attacking <= 0) u.state.attack = true;
+    }
+  }
+
+  // ---------------------------------------------------------- ground ring
+  // Aura Kingdom puts a distinct effect on the ground under the target for every
+  // skill. This is the cheap version: a ring at the struck enemy's feet, scaled by
+  // the projected size of a metre at that distance, so it reads at any range.
+  var rings = [];
+  W.__patchStats = W.__patchStats || { hits: 0, rings: 0 };
+  function pxPerUnit(p) {
+    var a = vec().set(p.x, 0.06, p.z).project(cam);
+    var b = vec().set(p.x + 1, 0.06, p.z).project(cam);
+    if (a.z > 1 || b.z > 1) return 0;
+    return Math.abs((b.x - a.x)) * 0.5 * innerWidth;
+  }
+  function spawnRing(p, big) {
+    if (!cam) return;
+    var v = vec().set(p.x, 0.06, p.z).project(cam);
+    if (v.z > 1) return;
+    var x = (v.x * 0.5 + 0.5) * innerWidth, y = (-v.y * 0.5 + 0.5) * innerHeight;
+    var r = pxPerUnit(p);
+    if (r < 6 || r > 260) return;
+    var outer = document.createElement('div');
+    outer.className = 'patch-ring';
+    outer.style.transform = 'translate(-50%,-50%) translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px)';
+    outer.style.width = outer.style.height = (r * (big ? 2.4 : 1.9)).toFixed(0) + 'px';
+    var inner = document.createElement('i');
+    if (big) inner.className = 'big';
+    outer.appendChild(inner);
+    document.body.appendChild(outer);
+    W.__patchStats.rings++;
+    setTimeout(function () { if (outer.parentNode) outer.remove(); }, 900);
+    rings.push(outer);
+    if (rings.length > 12) { var old = rings.shift(); if (old.parentNode) old.remove(); }
+  }
+
+  // watch enemy health each tick: a drop is a landed hit
+  function detectHits() {
+    var en = W.__enemies || [];
+    for (var i = 0; i < en.length; i++) {
+      var e = en[i];
+      if (!e || !e.root) continue;
+      var id = enemyId(e), prev = TGT.hp[id];
+      if (prev !== undefined && e.hp < prev - 0.5) {
+        var drop = prev - e.hp, big = drop > (e.maxHp || 60) * 0.14;
+        W.__patchStats.hits++;
+        spawnRing(e.root.position, big);
+      }
+      TGT.hp[id] = e.hp;
     }
   }
 
@@ -4206,6 +4256,12 @@ three/build/three.module.js:
       '#patch-target{position:fixed;left:0;top:0;z-index:39;pointer-events:none;color:#ffd479;font:700 18px/1 system-ui;',
       'text-shadow:0 2px 6px #000;opacity:0;transition:opacity .12s}',
       '#app{pointer-events:none}',
+      '.patch-ring{position:fixed;left:0;top:0;z-index:38;pointer-events:none}',
+      '.patch-ring i{display:block;width:100%;height:100%;border-radius:50%;',
+      'border:2px solid rgba(255,220,150,.9);box-shadow:0 0 12px rgba(255,196,90,.65),inset 0 0 14px rgba(255,196,90,.35);',
+      'transform:scale(.35);opacity:1;animation:patchRing .72s cubic-bezier(.2,.7,.3,1) forwards}',
+      '.patch-ring i.big{border-color:rgba(255,246,220,.95);box-shadow:0 0 18px rgba(255,120,60,.8),inset 0 0 18px rgba(255,150,80,.5)}',
+      '@keyframes patchRing{0%{transform:scale(.35);opacity:0}18%{opacity:1}100%{transform:scale(1.25);opacity:0}}',
       '.mbar{display:none!important}',
       '#patch-target-panel{position:fixed;left:50%;top:74px;transform:translateX(-50%);z-index:41;width:min(184px,47vw);',
       'padding:6px 9px 7px;border-radius:11px;background:rgba(8,16,12,.66);border:1px solid rgba(217,180,90,.42);',
