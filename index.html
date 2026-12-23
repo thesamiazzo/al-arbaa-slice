@@ -3866,7 +3866,7 @@ three/build/three.module.js:
    *)
 */
 </script>
-<script src="art.js?v=169"></script>
+<script src="art.js?v=170"></script>
 <script>
 /* arbaa patch — camera orbit + working auto-attack. Added 23 Dec 2026.
    Plain script, loaded after the game bundle. Uses the game's own exposed hooks:
@@ -4161,6 +4161,8 @@ three/build/three.module.js:
     eyesOn();
     eyeTick();
     mergeTick();
+    nameNodes();
+    paletteTick();
     castTick();
     detectHits();
     paintTarget();
@@ -4391,6 +4393,99 @@ three/build/three.module.js:
       if (res) MERGE_LOG.push(res);
     }
     if (MERGE_LOG.length) { W.__mergeLog = MERGE_LOG.slice(); }
+  }
+
+  var NAMED = false;
+  function nameNodes() {
+    if (NAMED) return;
+    var sc = W.__scene, h = W.__hero, en = W.__enemies || [];
+    if (!sc || !h || !h.root) return;
+    var heroSet = [h.root], enemySet = [];
+    for (var i = 0; i < en.length; i++) if (en[i] && en[i].root) enemySet.push(en[i].root);
+    function holds(node, list) {
+      var found = false;
+      node.traverse(function (o) { if (!found && list.indexOf(o) !== -1) found = true; });
+      return found;
+    }
+    function countMeshes(node) { var n = 0; node.traverse(function (o) { if (o.isMesh) n++; }); return n; }
+    var lights = 0;
+    for (var c = 0; c < sc.children.length; c++) {
+      var node = sc.children[c];
+      if (node.name) continue;
+      if (holds(node, heroSet)) node.name = 'hero';
+      else if (holds(node, enemySet)) node.name = 'enemies';
+      else if (node.isLight) { node.name = 'light-' + (++lights); }
+      else {
+        var hasLight = false;
+        node.traverse(function (o) { if (o.isLight) hasLight = true; });
+        if (hasLight) node.name = 'lights';
+        else if (countMeshes(node) > 100) node.name = 'room-geometry';
+        else if (countMeshes(node) > 0) node.name = 'props';
+        else node.name = 'ui-3d';
+      }
+    }
+    NAMED = true;
+  }
+
+
+  // ------------------------------------------------------- room palette
+  // Values measured by the art agent on the live build (ROOM_PALETTE.md). The bundle
+  // builds rooms two and three on demand, so this is applied from the room index every
+  // frame rather than once: a one-shot apply would miss every room after the first.
+  // Lever order is the spec's: braziers, then key and fill, then fog, then stone last.
+  var PAL = {
+    0: { fog: 0x0c1a2a, dens: 0.032, bg: 0x060c14, hsky: 0x9fc0dd, hground: 0x1e232a, hint: 1.00,
+         key: 0xc0daf8, keyI: 2.15, fill: 0x7fa8d8, fillI: 0.60,
+         stone: 0x51688c, rough: 0.94, braz: 0xffa855, brazI: 24 },
+    1: { fog: 0x0a1410, dens: 0.042, bg: 0x050a07, hsky: 0x9fc9b4, hground: 0x1a221c, hint: 0.85,
+         key: 0xa8d8bc, keyI: 2.10, fill: 0x4f9f78, fillI: 0.65,
+         stone: 0x44604a, rough: 0.96, braz: 0xffb46a, brazI: 6 },
+    2: { fog: 0x16090a, dens: 0.045, bg: 0x0a0505, hsky: 0xd8a486, hground: 0x241412, hint: 0.85,
+         key: 0xffc38f, keyI: 2.40, fill: 0xff7a3c, fillI: 0.70,
+         stone: 0xb0664a, rough: 0.90, braz: 0xff6a2a, brazI: 34 }
+  };
+  var STONE_BASE = [0x9aa5ad, 0x6a7480];
+  var BRAZ_BASE = { 0xffa24a: 26, 0xffa855: 13 };
+  var PAL_ROOM = -1, stoneMats = [], brazLights = [], hemiL = null, keyL = null, fillL = null;
+  function paletteScan() {
+    var sc = W.__scene; if (!sc) return;
+    stoneMats = []; brazLights = []; hemiL = null; keyL = null; fillL = null;
+    sc.traverse(function (o) {
+      if (o.isHemisphereLight) { if (!hemiL) hemiL = o; return; }
+      if (o.isDirectionalLight) { if (!keyL) keyL = o; else if (!fillL) fillL = o; return; }
+      if (o.isPointLight) {
+        var h = o.color.getHex();
+        if (!o.userData.__braz && BRAZ_BASE[h] !== undefined) { o.userData.__braz = true; o.userData.__base = BRAZ_BASE[h]; }
+        if (o.userData.__braz) brazLights.push(o);
+        return;
+      }
+      if (o.isMesh && o.material && !Array.isArray(o.material) && o.material.color) {
+        var m = o.material;
+        if (!m.userData.__stone && STONE_BASE.indexOf(m.color.getHex()) >= 0) m.userData.__stone = true;
+        if (m.userData.__stone && stoneMats.indexOf(m) < 0) stoneMats.push(m);
+      }
+    });
+  }
+  function paletteTick() {
+    var sc = W.__scene, sys = W.__sys;
+    if (!sc || !sys) return;
+    var room = Math.max(0, Math.min(2, sys.room | 0));
+    if (room !== PAL_ROOM) { paletteScan(); PAL_ROOM = room; }
+    var p = PAL[room] || PAL[0], i;
+    // braziers keep their flicker: their own update writes base * f each frame, so read
+    // that ratio back and rescale it instead of flattening the light to a constant
+    for (i = 0; i < brazLights.length; i++) {
+      var L = brazLights[i], base = L.userData.__base || 26;
+      var f = Math.max(0.4, Math.min(1.4, L.intensity / base));
+      L.color.setHex(p.braz);
+      L.intensity = p.brazI * f;
+    }
+    if (hemiL) { hemiL.color.setHex(p.hsky); hemiL.groundColor.setHex(p.hground); hemiL.intensity = p.hint; }
+    if (keyL) { keyL.color.setHex(p.key); keyL.intensity = p.keyI; }
+    if (fillL) { fillL.color.setHex(p.fill); fillL.intensity = p.fillI; }
+    if (sc.fog) { sc.fog.color.setHex(p.fog); if (sc.fog.density !== undefined) sc.fog.density = p.dens; }
+    if (sc.background && sc.background.isColor) sc.background.setHex(p.bg);
+    for (i = 0; i < stoneMats.length; i++) { stoneMats[i].color.setHex(p.stone); stoneMats[i].roughness = p.rough; }
   }
 
   // ------------------------------------------------------- old helm off
