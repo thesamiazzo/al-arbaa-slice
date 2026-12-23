@@ -3894,6 +3894,11 @@ three/build/three.module.js:
     lastT: 0, wasCine: false
   };
   W.__cam = C;
+  W.__ringFreeze = function () {
+    var els = document.querySelectorAll('.patch-ring');
+    for (var i = 0; i < els.length; i++) { els[i].style.opacity = '1'; }
+    return els.length;
+  };
 
   var V3 = null; // resolved lazily from the hero's position vector
   function vec() {
@@ -4152,6 +4157,7 @@ three/build/three.module.js:
     if (!h || !u || !sys) return;
     syncBuiltin();
     if (syncChrome()) { stopDrive(); return; }
+    castTick();
     detectHits();
     paintTarget();
     if (!AUTO.on || sys.paused || (sys.probe && sys.probe().open)) { stopDrive(); hideMarker(); return; }
@@ -4181,17 +4187,70 @@ three/build/three.module.js:
     }
   }
 
+  // ------------------------------------------------------- windup read
+  // The game telegraphs a heavy enemy swing with a blue ring on the floor. That
+  // reads from above but not when the monster is close and fills the screen, so
+  // every winding-up enemy also gets a bar over its head: full and amber while
+  // there is time, red and nearly empty at the moment it lands.
+  var CAST = {};
+  function castTick() {
+    var en = W.__enemies || [];
+    var live = {};
+    for (var i = 0; i < en.length; i++) {
+      var e = en[i];
+      if (!e || !e.root || !(e.windup > 0) || e.dead > 0) continue;
+      var id = enemyId(e);
+      live[id] = 1;
+      var c = CAST[id];
+      if (!c) {
+        var el = document.createElement('div');
+        el.className = 'patch-cast';
+        var fill = document.createElement('i');
+        var tip = document.createElement('b');
+        tip.textContent = '\u25BC';
+        el.appendChild(fill);
+        el.appendChild(tip);
+        document.body.appendChild(el);
+        c = CAST[id] = { el: el, fill: fill };
+      }
+      var p = e.root.position;
+      var v = vec().set(p.x, p.y + 2.05, p.z).project(cam);
+      if (v.z > 1) { c.el.style.display = 'none'; continue; }
+      var x = (v.x * 0.5 + 0.5) * innerWidth, y = (-v.y * 0.5 + 0.5) * innerHeight;
+      c.el.style.display = 'block';
+      c.el.style.transform = 'translate(-50%,-50%) translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px)';
+      var left = Math.max(0, Math.min(1, e.windup / (e.windupMax || 1)));
+      c.fill.style.width = (left * 100).toFixed(1) + '%';
+      c.el.classList.toggle('hot', left < 0.34);
+    }
+    for (var k in CAST) {
+      if (!live[k]) { if (CAST[k].el.parentNode) CAST[k].el.remove(); delete CAST[k]; }
+    }
+  }
+
   // ---------------------------------------------------------- ground ring
   // Aura Kingdom puts a distinct effect on the ground under the target for every
   // skill. This is the cheap version: a ring at the struck enemy's feet, scaled by
   // the projected size of a metre at that distance, so it reads at any range.
-  var rings = [];
+  var rings = [], ringRaf = 0;
   W.__patchStats = W.__patchStats || { hits: 0, rings: 0 };
   function pxPerUnit(p) {
     var a = vec().set(p.x, 0.06, p.z).project(cam);
     var b = vec().set(p.x + 1, 0.06, p.z).project(cam);
     if (a.z > 1 || b.z > 1) return 0;
     return Math.abs((b.x - a.x)) * 0.5 * innerWidth;
+  }
+  function stepRings(now) {
+    for (var i = rings.length - 1; i >= 0; i--) {
+      var r = rings[i];
+      var t = (now - r.t0) / 760;
+      if (t >= 1) { if (r.el.parentNode) r.el.remove(); rings.splice(i, 1); continue; }
+      var sc = 0.55 + 0.62 * t;
+      var o = t < 0.14 ? t / 0.14 : 1 - (t - 0.14) / 0.86;
+      r.el.style.transform = 'translate(-50%,-50%) translate(' + r.x + 'px,' + r.y + 'px) scale(' + sc.toFixed(3) + ')';
+      r.el.style.opacity = Math.max(0, Math.min(1, o)).toFixed(3);
+    }
+    ringRaf = rings.length ? requestAnimationFrame(stepRings) : 0;
   }
   function spawnRing(p, big) {
     if (!cam) return;
@@ -4200,18 +4259,20 @@ three/build/three.module.js:
     var x = (v.x * 0.5 + 0.5) * innerWidth, y = (-v.y * 0.5 + 0.5) * innerHeight;
     var r = pxPerUnit(p);
     if (r < 6 || r > 260) return;
-    var outer = document.createElement('div');
-    outer.className = 'patch-ring';
-    outer.style.transform = 'translate(-50%,-50%) translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px)';
-    outer.style.width = outer.style.height = (r * (big ? 2.4 : 1.9)).toFixed(0) + 'px';
+    var el = document.createElement('div');
+    el.className = 'patch-ring';
     var inner = document.createElement('i');
     if (big) inner.className = 'big';
-    outer.appendChild(inner);
-    document.body.appendChild(outer);
+    el.appendChild(inner);
+    var d = r * (big ? 3.0 : 2.5);
+    el.style.width = el.style.height = d.toFixed(0) + 'px';
+    el.style.transform = 'translate(-50%,-50%) translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px) scale(.55)';
+    el.style.opacity = '0.95';
+    document.body.appendChild(el);
+    rings.push({ el: el, t0: performance.now(), x: x.toFixed(1), y: y.toFixed(1) });
     W.__patchStats.rings++;
-    setTimeout(function () { if (outer.parentNode) outer.remove(); }, 900);
-    rings.push(outer);
-    if (rings.length > 12) { var old = rings.shift(); if (old.parentNode) old.remove(); }
+    if (rings.length > 14) { var old = rings.shift(); if (old.el.parentNode) old.el.remove(); }
+    if (!ringRaf) ringRaf = requestAnimationFrame(stepRings);
   }
 
   // watch enemy health each tick: a drop is a landed hit
@@ -4256,12 +4317,19 @@ three/build/three.module.js:
       '#patch-target{position:fixed;left:0;top:0;z-index:39;pointer-events:none;color:#ffd479;font:700 18px/1 system-ui;',
       'text-shadow:0 2px 6px #000;opacity:0;transition:opacity .12s}',
       '#app{pointer-events:none}',
+      '.patch-cast{position:fixed;left:0;top:0;z-index:40;pointer-events:none;width:60px;height:9px;',
+      'border-radius:5px;background:rgba(6,10,8,.82);border:1px solid rgba(255,206,130,.8);overflow:visible;',
+      'box-shadow:0 2px 10px rgba(0,0,0,.6)}',
+      '.patch-cast b{position:absolute;left:50%;top:7px;transform:translateX(-50%);color:rgba(255,214,120,.95);',
+      'font:700 11px/1 system-ui,sans-serif;text-shadow:0 2px 4px #000}',
+      '.patch-cast.hot b{color:#ff6a4a}',
+      '.patch-cast i{display:block;height:100%;width:100%;border-radius:4px;background:linear-gradient(90deg,#ffd479,#ffb04a)}',
+      '.patch-cast.hot{border-color:rgba(255,120,90,.95)}',
+      '.patch-cast.hot i{background:linear-gradient(90deg,#ff9a4a,#ff3a2a)}',
       '.patch-ring{position:fixed;left:0;top:0;z-index:38;pointer-events:none}',
       '.patch-ring i{display:block;width:100%;height:100%;border-radius:50%;',
-      'border:2px solid rgba(255,220,150,.9);box-shadow:0 0 12px rgba(255,196,90,.65),inset 0 0 14px rgba(255,196,90,.35);',
-      'transform:scale(.35);opacity:1;animation:patchRing .72s cubic-bezier(.2,.7,.3,1) forwards}',
-      '.patch-ring i.big{border-color:rgba(255,246,220,.95);box-shadow:0 0 18px rgba(255,120,60,.8),inset 0 0 18px rgba(255,150,80,.5)}',
-      '@keyframes patchRing{0%{transform:scale(.35);opacity:0}18%{opacity:1}100%{transform:scale(1.25);opacity:0}}',
+      'background:radial-gradient(circle,rgba(255,230,160,0) 46%,rgba(255,214,120,.85) 60%,rgba(255,196,90,.95) 68%,rgba(255,150,50,0) 82%)}',
+      '.patch-ring i.big{background:radial-gradient(circle,rgba(255,240,210,0) 44%,rgba(255,190,120,.9) 58%,rgba(255,120,60,1) 66%,rgba(255,90,40,0) 82%)}',
       '.mbar{display:none!important}',
       '#patch-target-panel{position:fixed;left:50%;top:74px;transform:translateX(-50%);z-index:41;width:min(184px,47vw);',
       'padding:6px 9px 7px;border-radius:11px;background:rgba(8,16,12,.66);border:1px solid rgba(217,180,90,.42);',
