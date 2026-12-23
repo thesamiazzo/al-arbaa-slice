@@ -4114,6 +4114,22 @@ three/build/three.module.js:
     document.head.appendChild(s);
   }
 
+  // The game can boot into a saved room with the loading overlay still on screen:
+  // the intro is skipped for a saved run, and the only code that removes the
+  // overlay hangs off the intro finishing. Result: a live game behind a dead
+  // title screen. Clear it whenever the game is actually running.
+  function unstickOverlay() {
+    var ov = document.getElementById('overlay');
+    if (!ov || !W.__ready) return;
+    if (W.__camMode === 'cine') return;
+    if (document.querySelector('.cine-root.gate')) return;   // the intro gate owns the screen
+    ov.classList.add('gone');
+    setTimeout(function () { if (ov.parentNode) ov.remove(); }, 700);
+    try { if (W.__systems && W.__systems.onStart) W.__systems.onStart(); } catch (e) {}
+    try { if (W.__audio && W.__audio.init) W.__audio.init(); } catch (e) {}
+    note('overlay unstuck');
+  }
+
   function mount() {
     css();
     btn = document.createElement('button');
@@ -4134,6 +4150,10 @@ three/build/three.module.js:
     syncBuiltin();
     paintBtn();
     setInterval(tick, 60);
+    unstickOverlay();
+    var unstickN = 0;
+    var unstickTimer = setInterval(function () { unstickOverlay(); if (++unstickN > 24) clearInterval(unstickTimer); }, 400);
+    W.addEventListener('pointerdown', function () { setTimeout(unstickOverlay, 60); }, true);
     note('patch mounted');
   }
 
