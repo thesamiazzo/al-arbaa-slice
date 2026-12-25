@@ -1661,9 +1661,9 @@
     // The regular enemy is a Quaternius orc (CC0) now, not the knight body. Every
     // prop below is positioned from measurements taken on the knight mesh, so on
     // the orc they hang in mid-air beside the body instead of in its hands. When
-    // the orc template is in the build, leave the enemies alone and dress only the
-    // arena. Nothing else in this module changes.
-    if (window.__ORC_T) {
+    // the orc template is in the build (the bundle sets window.__orcSrc when it loads
+    // it), leave the enemies alone and dress only the arena. Nothing else here changes.
+    if (window.__orcSrc || window.__ORC_T) {
       try { dressArena(); } catch (e) { warnOnce('arena', e); }
       return 0;
     }
