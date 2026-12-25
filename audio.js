@@ -341,12 +341,51 @@ export class Sound {
     this._synthTone('triangle', 2400, 1800, 0.35, 0.1, 0.01);
   }
 
-  hurt() {
+  // The hero being hit. On a phone the thumb covers the screen, so this is the
+  // only thing that says "that was you". Both weights share the same two ideas,
+  // a body impact and a breath through the helm, so they read as one family and
+  // not two unrelated effects. The heavy one adds the floor drop and a longer
+  // ring. Neither uses the samples or the pitch band of hit() (sword into an
+  // enemy) or of a creature death, so the player never mistakes their own wound
+  // for damage they dealt.
+  hurt(weight) {
     if (!this.ctx) return;
-    const ok = this._play(pick(['heavy1', 'heavy2', 'boom1']), { gain: 1.0, rate: rnd(0.92, 1.0) });
-    if (!ok) this._synthTone('square', 320, 120, 0.22, 0.16);
-    this._play('armor1', { gain: 0.5, rate: rnd(0.85, 0.95) });
-    this._synthTone('sine', 70, 44, 0.3, 0.22, 0.02);
+    const graze = weight === 'graze' || weight === 'light' || weight === 'small' || weight === 0.125;
+    const t = this.ctx.currentTime;
+    // A pack landing together must not push the master into clipping: six
+    // heavies inside 100 ms measured a peak of 1.11 before this. The first hit
+    // keeps its full weight, the ones landing on top of it come back quieter.
+    const stack = this._lastHurt && t - this._lastHurt < 0.12 ? 0.6 : 1;
+    this._lastHurt = t;
+    if (graze) {
+      this._play('heavy2', { gain: 0.45 * stack, rate: rnd(1.16, 1.26) });
+      this._play('steel1', { gain: 0.16 * stack, rate: rnd(1.4, 1.55), delay: 0.012 });
+      this._synthTone('sine', 150, 88, 0.16, 0.18 * stack, 0, this.busSfx);
+      this._breath(0.13, 'bandpass', 900, 1.4, 0.22 * stack, 0.02);
+      return;
+    }
+    this._play('heavy1', { gain: 0.7 * stack, rate: rnd(0.86, 0.94) });
+    this._play('boom1', { gain: 0.75 * stack, rate: 0.8 });
+    this._play('armor1', { gain: 0.12 * stack, rate: rnd(0.78, 0.88), delay: 0.01 });
+    this._synthTone('sine', 74, 38, 0.36, 0.5 * stack, 0, this.busSfx);
+    this._synthTone('triangle', 210, 120, 0.22, 0.16 * stack, 0.01, this.busSfx);
+    const gasp = this._breath(0.26, 'bandpass', 760, 1.1, 0.3 * stack, 0.03);
+    gasp.f.frequency.exponentialRampToValueAtTime(440, t + 0.28);
+  }
+
+  // The last two tenths before an enemy's hit lands. A player watching their
+  // own thumb misses the wind-up bar; this is the same warning in the one
+  // channel that does not need eyes. Short, bright, and quiet enough to sit
+  // under the release that follows it.
+  _tell(kind, delay) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this._lastTell && now - this._lastTell < 0.12) return;
+    this._lastTell = now;
+    const at = Math.max(0, delay);
+    this._synthTone('triangle', 1500, 2400, 0.09, 0.12, at, this.busSfx);
+    const n = this._breath(0.07, 'bandpass', 2100, 4, 0.14, at);
+    n.f.frequency.exponentialRampToValueAtTime(3200, now + at + 0.07);
   }
 
   // ------------------------------------------------------------ creature voice
@@ -534,6 +573,7 @@ export class Sound {
     // The game spawns them; the sound for that moment is ours, and it has to
     // land with the spawn, not with the death.
     const cfg = e && e.cfg;
+    if (cfg && cfg.boss) { this._bossDeath(); return; }
     if (cfg && cfg.splitter && !cfg.small) {
       if (kind === 'brute') this._bruteVoice(true); else this._ghoulVoice(true);
       this._splitBurst();
@@ -650,6 +690,8 @@ export class Sound {
     const k = this._kindOf(kind) || 'charger';
     this._lastWindup = k;
     const d = Math.max(0.12, Math.min(4, (ms || 700) / 1000));
+    // schedule the pre-hit tell so it lands 200 ms before the hit frame
+    if (ms && ms > 420) this._tell(kind, d - 0.2);
     switch (k) {
       case 'shielder': return this._windShield(d);
       case 'charger': return this._windCharge(d);
@@ -829,7 +871,86 @@ export class Sound {
     const ctx = this.ctx, t = ctx.currentTime;
     this._rise(d, 'lowpass', 90, 300, 1.2, 0.36);
     this._rise(d, 'highpass', 1800, 5200, 0.8, 0.1);
+    // the floor under it: a final fight has to be felt before it is heard
+    this._rise(d, 'lowpass', 38, 96, 1.4, 0.5);
+    this._synthTone('sine', 34, 52, d * 0.95, 0.34, 0, this.busSfx);
     this._synthTone('sawtooth', 40, 58, d, 0.19, 0, this.busMusic);
+  }
+
+  // the boss dies: longer, lower and emptier than any other death, because it
+  // is the last thing that happens in the run
+  _bossDeath() {
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._bruteVoice(true);
+    // the ground going out from under the room
+    this._synthTone('sine', 58, 19, 2.4, 0.62, 0.15, this.busSfx);
+    this._synthTone('sawtooth', 44, 16, 1.8, 0.3, 0.2, this.busSfx);
+    const fall = this._breath(1.6, 'bandpass', 900, 1.1, 0.3, 0.25);
+    fall.f.frequency.exponentialRampToValueAtTime(180, t + 1.7);
+    this._play('heavy2', { gain: 0.9, rate: 0.72, delay: 0.35 });
+    this._play('boom1', { gain: 1.0, rate: 0.62, delay: 0.5 });
+    // the thing the fight was about, held far back and left ringing
+    for (const [f, g] of [[146.8, 0.1], [174.6, 0.075], [220, 0.05]]) {
+      this._synthTone('triangle', f, f * 0.985, 4.2, g, 0.6, this.busMusic);
+    }
+    this._drum('dum', t + 1.5, 0.9);
+    this._watchForRunEnd();
+  }
+
+  // The run is over when the boss is down and nothing else is standing. The
+  // game has no end-of-run state to call, so this reads the enemy list. If
+  // enemies respawn, it simply never fires and nothing is lost.
+  _watchForRunEnd() {
+    if (this._runEnded || this._watching) return;
+    this._watching = true;
+    let tries = 0;
+    const tick = () => {
+      tries++;
+      const list = (typeof window !== 'undefined' && window.__enemies) || [];
+      const standing = list.filter(e => e && !(e.dead > 0) && !(e.hp <= 0)).length;
+      if (standing === 0) { this._watching = false; this._runEnd(); return; }
+      if (tries > 12) { this._watching = false; return; }
+      setTimeout(tick, 500);
+    };
+    setTimeout(tick, 1600);
+  }
+
+  // what finishing something sounds like: a hijaz cadence that rises and lands,
+  // on the same pluck as the score, with the fight pushed back for it
+  // Safe for the game to call more than once: a repeat inside eight seconds is
+  // ignored, so a cleared state that fires on a loop does not stack cadences,
+  // and a cue that already played stops the watchdog from playing it again.
+  victory() {
+    if (!this.ctx) return;
+    this._runEnd();
+  }
+
+  _runEnd() {
+    if (!this.ctx) return;
+    const now0 = this.ctx.currentTime;
+    if (this._lastCue && now0 - this._lastCue < 8) return;
+    this._lastCue = now0;
+    this._runEnded = true;
+    // The room clears in the same frame the boss dies, so without this hold the
+    // ending starts before he has finished falling and the death lands on the
+    // cadence's first bar. The order has to be: he hits the floor, then the
+    // ending answers him. HOLD is that gap, and it is measured from the call.
+    const HOLD = 1.3;
+    const ctx = this.ctx, t = ctx.currentTime + HOLD;
+    // stop the score from writing over the ending; the fight is over, so the
+    // melody has to get out of the way rather than play through it
+    this._quietUntil = t + 9;
+    const root = 146.83;                       // D3, the same root as the score
+    const steps = [0, 4, 5, 7, 8, 11, 12];     // hijaz, up to the octave
+    steps.forEach((st, i) => {
+      this._pluck(root * Math.pow(2, st / 12) * (i > 4 ? 2 : 1), t + 0.5 + i * 0.42, 0.5 + i * 0.03, 0.5);
+    });
+    [root * 2, root * 2 * Math.pow(2, 7 / 12), root * 3].forEach((f, i) => {
+      this._pluck(f, t + 3.65 + i * 0.03, 0.55, 0.35);
+    });
+    this._synthTone('sine', root / 2, root / 2, 8, 0.22, 0.3 + HOLD, this.busMusic);
+    this._play('gem1', { gain: 0.5, rate: 1.0, delay: 3.6 + HOLD });
+    this._play('coin1', { gain: 0.4, rate: 1.12, delay: 3.78 + HOLD });
   }
 
   bossPhase(n) {
@@ -1067,6 +1188,7 @@ export class Sound {
     if (!this.ready || this.muted) return;
     const ctx = this.ctx, now = ctx.currentTime, s = this.s;
     if (this.mode === 'off') return;
+    if (this._quietUntil && now < this._quietUntil) { s.nextBeat = Math.max(s.nextBeat, this._quietUntil); return; }
 
     const combat = this.mode === 'boss' ? 2 : this.mode === 'combat' ? 1 : this.intensity;
     const beatLen = this.mode === 'cinematic' ? 1.35 : combat >= 2 ? 0.42 : combat >= 1 ? 0.5 : 0.74;
