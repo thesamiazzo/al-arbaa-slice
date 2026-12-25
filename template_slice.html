@@ -51,6 +51,7 @@
   .dmg{position:absolute;left:0;top:0;font:800 20px/1 system-ui;color:#ffd76b;
     text-shadow:0 2px 8px rgba(0,0,0,.85);animation:floatUp .9s ease-out forwards}
   .dmg.hurt{color:#ff7d6b}
+  .dmg.heavy{color:#ff4a36;font-size:27px;font-weight:900;text-shadow:0 0 14px rgba(255,74,54,.55),0 2px 8px rgba(0,0,0,.9)}
   @keyframes floatUp{0%{opacity:0;transform:translate(var(--x,0),0) scale(.7)}
     18%{opacity:1}100%{opacity:0;transform:translate(var(--x,0),-58px) scale(1.08)}}
   body.flash::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:6;
@@ -86,6 +87,6 @@
   <div class="credit">شخصيات وحركات: Quaternius · محرك: three.js</div>
 </div>
 <script>__BUNDLE__</script>
-<script src="art.js"></script>
+<script src="art.js?v=0"></script>
 </body>
 </html>
