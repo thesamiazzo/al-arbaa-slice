@@ -4147,7 +4147,7 @@ var __SNDMOD=(()=>{var A=Object.defineProperty;var v=Object.getOwnPropertyDescri
     boss: 'غول الكهف',
     shield: 'حامل الدرع',
     charge: 'الهادم',
-    archer: 'الرامي',
+    archer: 'رامي الكهف',
     wraith: 'الطيف',
     splitter: 'الشقيقة',
     small: 'الشقيقة',
@@ -4156,7 +4156,7 @@ var __SNDMOD=(()=>{var A=Object.defineProperty;var v=Object.getOwnPropertyDescri
 
   function enemyKind(e) {
     var k = (e && e.cfg && e.cfg.kind) || '';
-    return KIND_NAME[k] || 'غول الكهف';
+    return KIND_NAME[k] || 'وحش الكهف';
   }
   function enemyId(e) {
     return e && e.root ? e.root.uuid : null;
@@ -4661,7 +4661,7 @@ var __SNDMOD=(()=>{var A=Object.defineProperty;var v=Object.getOwnPropertyDescri
   // ambiguous between wall clock and game clock. Both live on screen from now on.
   // The page clamps dt to 0.05 s (slice.js: Math.min(clock.getDelta(), 0.05)), so a
   // frame time above 50 ms means the simulation is running slower than real time.
-  var STAMP = 'v181 art layer';
+  var STAMP = 'v182 names';
   var FT = { n: 0, t: 0 };
   function stampTick() {
     if (!window.__stamp) {
